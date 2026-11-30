@@ -180,7 +180,11 @@ impl<W: Write> SerzWriter<W> {
         match type_name {
             "cDeltaString" => self.write_string(value)?,
             "bool" => {
-                let b = u8::from(value == "1" || value == "true");
+                let b = match value{
+                    "1" | "true" => 1,
+                    "0" | "false" => 0,
+                    _ => return Err(crate::gettext!("Invalid bool value: '{}' (expected 0, 1, ture or false)", value)),
+                };
                 self.writer.write_all(&[b]).map_err(|e| e.to_string())?;
             }
             "sUInt32" => {
@@ -218,31 +222,56 @@ impl<W: Write> SerzWriter<W> {
                     .map_err(|e| e.to_string())?;
             }
             "sFloat32" => {
-                if let Some(alt) = alt_encoding
-                    && let Some(bytes) = Self::decode_hex16(alt)
-                {
-                    let f = f64::from_le_bytes(bytes) as f32;
-                    self.writer
-                        .write_all(&f.to_le_bytes())
-                        .map_err(|e| e.to_string())?;
-                    return Ok(());
-                }
-                let f = value.parse::<f32>().map_err(|e| format!("{e}: {value}"))?;
+                let alt_f = alt_encoding
+                    .and_then(Self::decode_hex16)
+                    .map(|bytes| f64::from_le_bytes(bytes) as f32);
+                let f = if value.is_empty() {
+                    alt_f.ok_or_else(|| "empty sFloat32 value".to_string())?
+                } else {
+                    let parsed = value.parse::<f32>().map_err(|e| format!("{e}: {value}"))?;
+                    match alt_f {
+                        Some(alt)
+                            if parsed == alt
+                                || (parsed.is_nan() && alt.is_nan())
+                                || (alt != 0.0
+                                    && parsed.is_finite()
+                                    && alt.is_finite()
+                                    && (parsed - alt).abs() <= alt.abs() * 1e-5) =>
+                        {
+                            alt
+                        }
+                        _ => parsed,
+                    }
+                };
                 self.writer
                     .write_all(&f.to_le_bytes())
                     .map_err(|e| e.to_string())?;
             }
             "sFloat64" => {
-                if let Some(alt) = alt_encoding
-                    && let Some(bytes) = Self::decode_hex16(alt)
-                {
-                    self.writer.write_all(&bytes).map_err(|e| e.to_string())?;
-                    return Ok(());
-                }
-                let d = value.parse::<f64>().map_err(|e| format!("{e}: {value}"))?;
-                self.writer
-                    .write_all(&d.to_le_bytes())
-                    .map_err(|e| e.to_string())?;
+                let alt_bytes = alt_encoding.and_then(Self::decode_hex16);
+                let bytes = if value.is_empty() {
+                    alt_bytes.ok_or_else(|| "empty sFloat64 value".to_string())?
+                } else {
+                    let parsed = value.parse::<f64>().map_err(|e| format!("{e}: {value}"))?;
+                    match alt_bytes {
+                        Some(raw) => {
+                            let alt = f64::from_le_bytes(raw);
+                            if parsed == alt
+                                || (parsed.is_nan() && alt.is_nan())
+                                || (alt != 0.0
+                                    && parsed.is_finite()
+                                    && alt.is_finite()
+                                    && (parsed - alt).abs() <= alt.abs() * 1e-5)
+                            {
+                                raw
+                            } else {
+                                parsed.to_le_bytes()
+                            }
+                        }
+                        None => parsed.to_le_bytes(),
+                    }
+                };
+                self.writer.write_all(&bytes).map_err(|e| e.to_string())?;
             }
             "sUInt64" => {
                 let v = value.parse::<u64>().map_err(|e| format!("{e}: {value}"))?;
