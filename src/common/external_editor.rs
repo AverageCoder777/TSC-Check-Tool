@@ -6,7 +6,8 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::thread;
+use std::sync::{Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::SystemTime;
 
 use crate::assets::read_serz_xml;
@@ -18,10 +19,25 @@ use crate::common::serz::{
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn is_tracks_bin(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("Tracks.bin"))
+static ACTIVE_EDITORS: OnceLock<Mutex<Vec<JoinHandle<()>>>> = OnceLock::new();
+
+fn active_editors() -> &'static Mutex<Vec<JoinHandle<()>>> {
+    ACTIVE_EDITORS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn wait_for_active_editors() {
+    loop {
+        let handles: Vec<JoinHandle<()>> = active_editors()
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default();
+        if handles.is_empty() {
+            break;
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
 }
 
 fn has_extension_ignore_ascii_case(path: &Path, expected: &str) -> bool {
@@ -31,21 +47,21 @@ fn has_extension_ignore_ascii_case(path: &Path, expected: &str) -> bool {
 }
 
 fn uses_structured_serz_xml(path: &Path) -> bool {
-    is_tracks_bin(path)
+    has_extension_ignore_ascii_case(path, "bin")
+        || has_extension_ignore_ascii_case(path, "proxybin")
         || has_extension_ignore_ascii_case(path, "GeoPcDx")
         || has_extension_ignore_ascii_case(path, "TgPcDx")
+        || has_extension_ignore_ascii_case(path, "XSec")
 }
 
 fn compile_xml_for_target(target_bin: &Path, xml: &str) -> Result<Vec<u8>, String> {
-    if is_tracks_bin(target_bin) {
-        compile_tracks_xml_to_bin(xml)
-    } else if uses_structured_serz_xml(target_bin) {
+    if uses_structured_serz_xml(target_bin) {
         let bytes = compile_tracks_xml_to_bin(xml)?;
         if has_extension_ignore_ascii_case(target_bin, "TgPcDx") {
             let mut reader = SerzReader::new(&bytes);
-            let root = reader
-                .parse()
-                .map_err(|error| crate::gettext!("Failed to check deserialized TgPcDx: {}", error))?;
+            let root = reader.parse().map_err(|error| {
+                crate::gettext!("Failed to check deserialized TgPcDx: {}", error)
+            })?;
             encode_tgpcdx_to_vec(&root, reader.preamble.as_ref())
         } else {
             Ok(bytes)
@@ -65,10 +81,14 @@ pub fn open_and_sync_with_vscode(
     let initial_xml = resolve_temp_xml(binary_asset_path, &temp_xml_path)?;
 
     let binary_path = binary_asset_path.to_path_buf();
-    thread::spawn(move || {
+    let handle = thread::spawn(move || {
         let result = run_sync_loop(&binary_path, &temp_xml_path, &initial_xml, "ExternalEditor");
         status_callback(result);
     });
+    if let Ok(mut list) = active_editors().lock() {
+        list.retain(|h| !h.is_finished());
+        list.push(handle);
+    }
     Ok(())
 }
 
@@ -132,7 +152,10 @@ fn run_sync_loop(
                 }
                 let mut validation_reader = SerzReader::new(&bytes);
                 if let Err(e) = validation_reader.parse() {
-                    let err = crate::gettext!("Serialization error: generated binary is corrupted: {}", e);
+                    let err = crate::gettext!(
+                        "Serialization error: generated binary is corrupted: {}",
+                        e
+                    );
                     show_native_error(&crate::gettext!("Write error"), &err);
                     return Err(err);
                 }
@@ -192,8 +215,9 @@ fn resolve_temp_xml(binary_asset_path: &Path, temp_xml_path: &Path) -> Result<St
 
     if regenerate {
         let xml = if uses_structured_serz_xml(binary_asset_path) {
-            let raw = fs::read(binary_asset_path)
-                .map_err(|e| crate::gettext!("Failed to read {}: {}", binary_asset_path.display(), e))?;
+            let raw = fs::read(binary_asset_path).map_err(|e| {
+                crate::gettext!("Failed to read {}: {}", binary_asset_path.display(), e)
+            })?;
             tracks_bin_to_xml(&raw)?
         } else {
             read_serz_xml(binary_asset_path).map_err(|e| e.to_string())?
@@ -310,8 +334,13 @@ pub fn write_binary_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(crate::gettext!("Incorrect file path: {}", target.display()));
     }
     let temp_path = append_suffix(target, ".tmp");
-    fs::write(&temp_path, bytes)
-        .map_err(|error| crate::gettext!("Failed to write temp file {}: {}", temp_path.display(), error))?;
+    fs::write(&temp_path, bytes).map_err(|error| {
+        crate::gettext!(
+            "Failed to write temp file {}: {}",
+            temp_path.display(),
+            error
+        )
+    })?;
     fs::rename(&temp_path, target).map_err(|error| {
         let _ = fs::remove_file(&temp_path);
         crate::gettext!("Failed to install {}: {}", target.display(), error)

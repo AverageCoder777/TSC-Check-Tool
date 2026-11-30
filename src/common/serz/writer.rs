@@ -1,5 +1,3 @@
-//! Binary SERZ serializer, TgPcDx validation, and in-place blob patching.
-
 use std::collections::HashMap;
 use std::io::Write;
 
@@ -24,8 +22,6 @@ pub fn encode_to_vec(root: &SerzNode, preamble: Option<&SerzPreamble>) -> Result
     Ok(buffer)
 }
 
-/// Encodes a texture SERZ stream with its required leading directive and
-/// verifies that the serialized blob payloads survive a binary round trip.
 pub fn encode_tgpcdx_to_vec(
     root: &SerzNode,
     preamble: Option<&SerzPreamble>,
@@ -115,17 +111,16 @@ impl<W: Write> SerzWriter<W> {
         Ok(())
     }
 
-    fn write_token(&mut self, opcode: u8, name: &str, type_name: &str) -> Result<(), String> {
-        let canonical_name = if name == "e" {
+    fn write_token(
+        &mut self,
+        opcode: u8,
+        name: &str,
+        type_name: &str,
+        keep_e_name: bool,
+    ) -> Result<(), String> {
+        let canonical_name = if name == "e" && !keep_e_name {
             String::new()
-        } else if name.contains('-')
-            && (self.force_colon_sep
-                || name.starts_with("iBrowseableBlueprint-")
-                || name.starts_with("Localisation-")
-                || name.starts_with("iBlueprintLibrary-")
-                || name.starts_with("cSceneryRenderBlueprint-")
-                || name.starts_with("cControl-"))
-        {
+        } else if name.contains('-') {
             name.replace('-', "::")
         } else {
             name.to_string()
@@ -272,6 +267,15 @@ impl<W: Write> SerzWriter<W> {
         is_root: bool,
         preamble: Option<&SerzPreamble>,
     ) -> Result<(), String> {
+        self.write_node_inner(node, is_root, preamble, false)
+    }
+    fn write_node_inner(
+        &mut self,
+        node: &SerzNode,
+        is_root: bool,
+        preamble: Option<&SerzPreamble>,
+        keep_e_name: bool,
+    ) -> Result<(), String> {
         if is_root {
             self.writer.write_all(b"SERZ").map_err(|e| e.to_string())?;
             self.writer
@@ -279,7 +283,7 @@ impl<W: Write> SerzWriter<W> {
                 .map_err(|e| e.to_string())?;
 
             if let Some(p) = preamble {
-                self.write_token(0x43, "", "")?;
+                self.write_token(0x43, "", "", false)?;
                 self.writer
                     .write_all(&[p.flag])
                     .map_err(|e| e.to_string())?;
@@ -296,7 +300,7 @@ impl<W: Write> SerzWriter<W> {
                 version,
                 children,
             } => {
-                self.write_token(0x50, name, "")?;
+                self.write_token(0x50, name, "", false)?;
                 self.writer
                     .write_all(&id.to_le_bytes())
                     .map_err(|e| e.to_string())?;
@@ -304,11 +308,12 @@ impl<W: Write> SerzWriter<W> {
                     .write_all(&version.to_le_bytes())
                     .map_err(|e| e.to_string())?;
 
+                let child_keep_e = name == "Element";
                 for child in children {
-                    self.write_node(child, false, None)?;
+                    self.write_node_inner(child, false, None, child_keep_e)?;
                 }
 
-                self.write_token(0x70, name, "")?;
+                self.write_token(0x70, name, "", false)?;
             }
             SerzNode::Property {
                 name,
@@ -316,7 +321,7 @@ impl<W: Write> SerzWriter<W> {
                 value,
                 alt_encoding,
             } => {
-                self.write_token(0x56, name, type_name)?;
+                self.write_token(0x56, name, type_name, keep_e_name)?;
                 self.write_property_value(type_name, value, alt_encoding.as_deref())?;
             }
             SerzNode::Array {
@@ -324,7 +329,7 @@ impl<W: Write> SerzWriter<W> {
                 type_name,
                 values,
             } => {
-                self.write_token(0x41, name, type_name)?;
+                self.write_token(0x41, name, type_name, false)?;
                 let count = u8::try_from(values.len())
                     .map_err(|_| format!("SERZ array '{name}' exceeds 255 elements"))?;
                 self.writer.write_all(&[count]).map_err(|e| e.to_string())?;
@@ -333,13 +338,13 @@ impl<W: Write> SerzWriter<W> {
                 }
             }
             SerzNode::Reference { name, target_id } => {
-                self.write_token(0x52, name, "")?;
+                self.write_token(0x52, name, "", false)?;
                 self.writer
                     .write_all(&target_id.to_le_bytes())
                     .map_err(|e| e.to_string())?;
             }
             SerzNode::Blob { data } => {
-                self.write_token(0x42, "", "")?;
+                self.write_token(0x42, "", "", false)?;
                 let len = u32::try_from(data.len())
                     .map_err(|_| "SERZ blob exceeds the u32 length limit".to_string())?;
                 self.writer
@@ -348,10 +353,10 @@ impl<W: Write> SerzWriter<W> {
                 self.writer.write_all(data).map_err(|e| e.to_string())?;
             }
             SerzNode::Nil => {
-                self.write_token(0x4E, "", "")?;
+                self.write_token(0x4E, "", "", false)?;
             }
             SerzNode::Directive { flag, val } => {
-                self.write_token(0x43, "", "")?;
+                self.write_token(0x43, "", "", false)?;
                 self.writer.write_all(&[*flag]).map_err(|e| e.to_string())?;
                 self.writer
                     .write_all(&val.to_le_bytes())
@@ -363,8 +368,6 @@ impl<W: Write> SerzWriter<W> {
     }
 }
 
-/// Точечно заменяет бинарные блобы (опкод 0x42) в оригинальном SERZ-файле,
-/// сохраняя заголовок, преамбулу, пул строк и токены байт-в-байт.
 pub fn patch_tgpcdx_blobs(
     orig_bytes: &[u8],
     new_mips: &[(u32, u32, Vec<u8>)],

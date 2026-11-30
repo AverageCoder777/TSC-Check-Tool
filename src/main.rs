@@ -261,6 +261,7 @@ fn open_texture_viewer(path: &Path) {
         std::process::exit(1);
     }
     let _ = controller.window.run();
+    common::external_editor::wait_for_active_editors();
     std::process::exit(0);
 }
 
@@ -325,6 +326,7 @@ fn handle_cli_args() {
                 common::external_editor::show_native_error("GeoPcDx Viewer", &error);
                 std::process::exit(1);
             }
+            common::external_editor::wait_for_active_editors();
             std::process::exit(0);
         }
     }
@@ -647,6 +649,7 @@ fn main() {
 
     sync_ui(&ui);
     ui.run().unwrap();
+    common::external_editor::wait_for_active_editors();
 }
 
 #[cfg(test)]

@@ -1,5 +1,3 @@
-//! XML <-> SERZ AST conversion and Tracks.bin metadata-preserving round-trip.
-
 use std::fmt::Write as _;
 
 use xml::attribute::OwnedAttribute;
@@ -15,7 +13,6 @@ impl SerzNode {
     }
 }
 
-/// Экспорт Tracks.bin в XML с сохранением метаданных (преамбулы, разделителей и d:serz_ver).
 pub fn tracks_bin_to_xml(raw_bytes: &[u8]) -> Result<String, String> {
     let mut reader = SerzReader::new(raw_bytes);
     let ast = reader.parse()?;
@@ -39,7 +36,6 @@ pub fn tracks_bin_to_xml(raw_bytes: &[u8]) -> Result<String, String> {
     Ok(out)
 }
 
-/// Обратная компиляция XML от Tracks.bin в бинарный формат.
 pub fn compile_tracks_xml_to_bin(xml: &str) -> Result<Vec<u8>, String> {
     let mut preamble: Option<SerzPreamble> = None;
     let mut use_colon_sep = true;
@@ -175,12 +171,7 @@ fn parse_element<I>(
 where
     I: Iterator<Item = Result<XmlEvent, xml::reader::Error>>,
 {
-    let name = if tracks_mode && raw_name == "e" {
-        String::new()
-    } else {
-        raw_name
-    };
-
+    let name = raw_name;
     let mut id = 0u32;
     let mut version = if tracks_mode { 0u32 } else { 1u32 };
     let mut type_name: Option<String> = None;

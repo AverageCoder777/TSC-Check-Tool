@@ -208,7 +208,7 @@ fn collect_and_validate_source_files(
             })?;
             if !canonical_source.starts_with(&canonical_route) || !canonical_source.is_file() {
                 return Err(crate::gettext!(
-                    "File for {} located off the route of unavailable: {}",
+                    "File for {} located off the route or unavailable: {}",
                     action_genitive,
                     source.display()
                 ));
@@ -239,7 +239,7 @@ fn stage_modified_bin(
 ) -> Result<(PathBuf, usize), String> {
     let bytes = encode_to_vec(root, preamble).map_err(|error| {
         crate::gettext!(
-            "Failed to prerare changed BIN {}: {}",
+            "Failed to prepare changed BIN {}: {}",
             source_file.display(),
             error
         )
@@ -557,7 +557,7 @@ pub(crate) fn replace_missing_asset(
             })?;
             fs::write(&xml_path, xml).map_err(|error| {
                 crate::gettext!(
-                    "Failed to write temporal XML for {}: {}",
+                    "Failed to write temporary XML for {}: {}",
                     source_file.display(),
                     error
                 )
