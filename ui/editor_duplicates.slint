@@ -1,0 +1,440 @@
+import {
+    VerticalBox,
+    HorizontalBox,
+    Button,
+    LineEdit,
+    ListView,
+    CheckBox,
+    ComboBox,
+} from "std-widgets.slint";
+
+export struct DuplicateGroupItem {
+    display_name: string,
+    count: int,
+    categories: string,
+}
+
+export struct DuplicateEntryItem {
+    provider_product: string,
+    blueprint_path: string,
+    blueprint_type: string,
+    category: string,
+    is_loose: bool,
+}
+
+export component EditorDuplicatesWindow inherits Window {
+    title: @tr("Editor DisplayName duplicates");
+    min-width: 980px;
+    min-height: 600px;
+
+    in property <string> route-name: "";
+    in property <string> summary-text: "";
+    in-out property <string> search-query: "";
+    in-out property <bool> scenery-only: true;
+    in-out property <bool> per-category: false;
+    in property <[string]> language-options: [
+        "English",
+        "Russian",
+        "German",
+        "French",
+        "Polish",
+        "Spanish",
+        "Italian",
+        "Dutch",
+    ];
+    in-out property <int> language-index: 0;
+
+    in property <[DuplicateGroupItem]> groups: [];
+    in-out property <int> selected-group: -1;
+    in property <[DuplicateEntryItem]> entries: [];
+    in-out property <int> selected-entry: -1;
+    in property <bool> is-scanning: false;
+
+    property <bool> has_entry: selected-entry >= 0 && selected-entry < entries.length;
+    property <bool> selected_entry_is_loose: has_entry && entries[selected-entry].is_loose;
+
+    callback search-changed(string);
+    callback filters-changed(bool, bool);
+    callback language-changed(string);
+    callback group-selected(int);
+    callback entry-selected(int);
+    callback open-in-explorer(int);
+    callback edit-in-vscode(int);
+    callback copy-name(string);
+    callback rescan();
+    callback close-window();
+
+    VerticalBox {
+        padding: 10px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            Text {
+                text: route-name != "" ? @tr("Editor duplicates — {}", route-name) : @tr("Editor duplicates");
+                font-size: 16px;
+                font-weight: 700;
+                color: #ffffff;
+                vertical-alignment: center;
+                overflow: TextOverflow.elide;
+            }
+
+            Rectangle {
+                background: groups.length > 0 ? #3b1d24 : #1f3a2f;
+                border-radius: 4px;
+                min-width: 32px;
+                height: 22px;
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+
+                    Text {
+                        text: groups.length;
+                        color: groups.length > 0 ? #f87171 : #34d399;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: summary-text;
+                font-size: 12px;
+                color: #9ca3af;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: TextOverflow.elide;
+            }
+
+            Button {
+                text: is-scanning ? @tr("Scanning...") : @tr("Rescan");
+                enabled: !is-scanning;
+                clicked => { root.rescan(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: @tr("Search by DisplayName or blueprint path...");
+                text <=> search-query;
+                edited(text) => { root.search-changed(text); }
+            }
+
+            CheckBox {
+                text: @tr("Asset Block only (Scenery)");
+                checked <=> scenery-only;
+                toggled => { root.filters-changed(root.scenery-only, root.per-category); }
+            }
+
+            CheckBox {
+                text: @tr("Same category only");
+                checked <=> per-category;
+                toggled => { root.filters-changed(root.scenery-only, root.per-category); }
+            }
+
+            Text {
+                text: @tr("Game lang:");
+                font-size: 12px;
+                color: #9ca3af;
+                vertical-alignment: center;
+            }
+
+            ComboBox {
+                width: 110px;
+                model: language-options;
+                current-index <=> language-index;
+                selected(val) => { root.language-changed(val); }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 8px;
+
+            Rectangle {
+                min-width: 340px;
+                preferred-width: 380px;
+                horizontal-stretch: 1;
+                background: #181b20;
+                border-color: #333333;
+                border-width: 1px;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 28px;
+                        background: #22252a;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+
+                            Text {
+                                text: @tr("Conflicting DisplayName");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            Text {
+                                text: @tr("Count");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if groups.length == 0: VerticalBox {
+                        vertical-stretch: 1;
+                        alignment: center;
+
+                        Text {
+                            text: is-scanning ? @tr("Scanning Blueprints.pak...") : @tr("No DisplayName duplicates found");
+                            color: #6b7280;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if groups.length > 0: ListView {
+                        vertical-stretch: 1;
+                        for g[i] in groups: Rectangle {
+                            height: 28px;
+                            background: i == selected-group ? #2b313c : (Math.mod(i, 2) == 0 ? #181b20 : #1c2026);
+
+                            TouchArea {
+                                clicked => {
+                                    selected-group = i;
+                                    selected-entry = -1;
+                                    root.group-selected(i);
+                                }
+                                double-clicked => {
+                                    root.copy-name(g.display_name);
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: g.display_name;
+                                        font-size: 13px;
+                                        color: #f1f5f9;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        overflow: TextOverflow.elide;
+                                    }
+
+                                    Rectangle {
+                                        background: #3b1d24;
+                                        border-radius: 3px;
+                                        height: 20px;
+                                        min-width: 28px;
+                                        y: 4px;
+
+                                        HorizontalLayout {
+                                            padding-left: 5px;
+                                            padding-right: 5px;
+
+                                            Text {
+                                                text: "×" + g.count;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                color: #fca5a5;
+                                                vertical-alignment: center;
+                                                horizontal-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 2;
+                background: #181b20;
+                border-color: #333333;
+                border-width: 1px;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 28px;
+                        background: #22252a;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            Text {
+                                text: @tr("Provider\\Product & Blueprint");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            Text {
+                                text: @tr("Category");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                                width: 130px;
+                            }
+
+                            Text {
+                                text: @tr("Source");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                                width: 64px;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+
+                    if entries.length == 0: VerticalBox {
+                        vertical-stretch: 1;
+                        alignment: center;
+
+                        Text {
+                            text: @tr("Select a DisplayName on the left to inspect conflicting blueprints");
+                            color: #6b7280;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if entries.length > 0: ListView {
+                        vertical-stretch: 1;
+                        for item[i] in entries: Rectangle {
+                            height: 28px;
+                            background: i == selected-entry ? #2b313c : (Math.mod(i, 2) == 0 ? #181b20 : #1c2026);
+
+                            TouchArea {
+                                clicked => {
+                                    selected-entry = i;
+                                    root.entry-selected(i);
+                                }
+                                double-clicked => {
+                                    selected-entry = i;
+                                    if (item.is_loose) {
+                                        root.edit-in-vscode(i);
+                                    } else {
+                                        root.open-in-explorer(i);
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: item.provider_product + "\\" + item.blueprint_path;
+                                        font-size: 12px;
+                                        font-family: "JetBrains Mono";
+                                        color: #e2e8f0;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        overflow: TextOverflow.elide;
+                                    }
+
+                                    Text {
+                                        text: item.category;
+                                        font-size: 11px;
+                                        color: #94a3b8;
+                                        vertical-alignment: center;
+                                        width: 130px;
+                                        overflow: TextOverflow.elide;
+                                    }
+
+                                    Rectangle {
+                                        background: item.is_loose ? #1f3a2f : #2a2e37;
+                                        border-radius: 3px;
+                                        height: 20px;
+                                        width: 64px;
+                                        y: 4px;
+
+                                        Text {
+                                            text: item.is_loose ? @tr("Disk") : ".ap";
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: item.is_loose ? #6ee7b7 : #94a3b8;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            min-height: 36px;
+            spacing: 8px;
+
+            Button {
+                text: @tr("Open in explorer");
+                enabled: root.has_entry;
+                clicked => { root.open-in-explorer(selected-entry); }
+            }
+
+            Rectangle {
+                min-width: 170px;
+                preferred-height: 32px;
+                border-radius: 4px;
+                background: !root.selected_entry_is_loose ? #262626 : (edit_touch.pressed ? #047857 : (edit_touch.has-hover ? #10b981 : #059669));
+
+                edit_touch := TouchArea {
+                    enabled: root.selected_entry_is_loose;
+                    clicked => { root.edit-in-vscode(selected-entry); }
+                }
+
+                Text {
+                    text: @tr("Edit .bin in VS Code");
+                    color: !root.selected_entry_is_loose ? #666666 : #ffffff;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            Button {
+                text: @tr("Close");
+                clicked => { root.close-window(); }
+            }
+        }
+    }
+}

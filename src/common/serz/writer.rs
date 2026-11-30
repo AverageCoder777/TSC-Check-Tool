@@ -180,10 +180,15 @@ impl<W: Write> SerzWriter<W> {
         match type_name {
             "cDeltaString" => self.write_string(value)?,
             "bool" => {
-                let b = match value{
+                let b = match value {
                     "1" | "true" => 1,
                     "0" | "false" => 0,
-                    _ => return Err(crate::gettext!("Invalid bool value: '{}' (expected 0, 1, ture or false)", value)),
+                    _ => {
+                        return Err(crate::gettext!(
+                            "Invalid bool value: '{}' (expected 0, 1, ture or false)",
+                            value
+                        ));
+                    }
                 };
                 self.writer.write_all(&[b]).map_err(|e| e.to_string())?;
             }

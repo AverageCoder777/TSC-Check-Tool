@@ -269,10 +269,7 @@ where
             let target_id = trimmed
                 .parse()
                 .map_err(|_| crate::gettext!("Invalid reference ID in <{}>: {}", name, trimmed))?;
-            return Ok(SerzNode::Reference {
-                name,
-                target_id,
-            });
+            return Ok(SerzNode::Reference { name, target_id });
         }
         return Ok(SerzNode::Property {
             name,

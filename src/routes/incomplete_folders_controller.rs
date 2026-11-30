@@ -276,7 +276,9 @@ fn validate_delete_path_against(path: &Path, canon_routes: &Path) -> Result<(), 
         .canonicalize()
         .map_err(|e| crate::gettext!("Failed to determine target path: {}", e))?;
     if canon_target == canon_routes {
-        return Err(crate::gettext!("Deleting root folder of routes is prohibited."));
+        return Err(crate::gettext!(
+            "Deleting root folder of routes is prohibited."
+        ));
     }
     if !canon_target.starts_with(canon_routes) {
         return Err(crate::gettext!(

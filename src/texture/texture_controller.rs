@@ -122,7 +122,8 @@ impl TextureController {
                 let snapshot = match load_texture_snapshot(&path, ChannelMode::Rgb) {
                     Ok(s) => s,
                     Err(e) => {
-                        let msg = crate::gettext!("Failed to open texture {}: {}", path.display(), e);
+                        let msg =
+                            crate::gettext!("Failed to open texture {}: {}", path.display(), e);
                         notify(&viewer_weak, &ui_weak, &msg, LogLevel::Error);
                         return;
                     }

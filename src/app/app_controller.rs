@@ -111,6 +111,22 @@ pub(crate) struct CheckerApp {
     pub(crate) synced_ignored_count: usize,
     pub(crate) synced_incomplete_count: usize,
     pub(crate) synced_thumbnails: bool,
+    pub(crate) editor_duplicates: Option<crate::assets::editor_duplicates::EditorDuplicatesScan>,
+    pub(crate) editor_duplicates_route: Option<PathBuf>,
+    pub(crate) editor_duplicates_count: usize,
+    pub(crate) editor_duplicates_dirty: bool,
+    pub(crate) editor_duplicates_language: String,
+    editor_duplicates_scan: Option<
+        Receiver<
+            Result<
+                (
+                    PathBuf,
+                    crate::assets::editor_duplicates::EditorDuplicatesScan,
+                ),
+                String,
+            >,
+        >,
+    >,
 }
 
 impl Default for CheckerApp {
@@ -180,11 +196,51 @@ impl Default for CheckerApp {
             synced_incomplete_count: 0,
             synced_thumbnails: false,
             log_tx: None,
+            editor_duplicates: None,
+            editor_duplicates_route: None,
+            editor_duplicates_count: 0,
+            editor_duplicates_dirty: false,
+            editor_duplicates_language: "English".to_owned(),
+            editor_duplicates_scan: None,
         }
     }
 }
 
 impl CheckerApp {
+    pub(crate) fn is_scanning_editor_duplicates(&self) -> bool {
+        self.editor_duplicates_scan.is_some()
+    }
+
+    pub(crate) fn start_editor_duplicates_scan(&mut self, language_override: Option<String>) {
+        if self.editor_duplicates_scan.is_some() {
+            return;
+        }
+        let Some(route) = self
+            .selected_route
+            .and_then(|index| self.routes.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(lang) = language_override {
+            self.editor_duplicates_language = lang;
+        }
+        let rw_path = self.clean_rw_path();
+        let route_path = route.path;
+        let lang = self.editor_duplicates_language.clone();
+        let (tx, rx) = mpsc::channel();
+        self.editor_duplicates_scan = Some(rx);
+        thread::spawn(move || {
+            let res = crate::assets::editor_duplicates::scan_route_editor_blueprints(
+                &rw_path,
+                &route_path,
+                &lang,
+            )
+            .map(|scan| (route_path, scan));
+            let _ = tx.send(res);
+            crate::schedule_ui_sync();
+        });
+    }
     pub(crate) fn clean_rw_path(&self) -> PathBuf {
         clean_rw_path(&self.rw_path)
     }
@@ -502,6 +558,35 @@ impl CheckerApp {
         self.poll_asset_replacement();
         self.poll_route_scan();
         self.poll_check_messages();
+        self.poll_editor_duplicates_scan();
+    }
+    fn poll_editor_duplicates_scan(&mut self) {
+        let Some(result) = poll_receiver(
+            &mut self.editor_duplicates_scan,
+            &crate::gettext!("Failed to scan Blueprints.pak for editor duplicates."),
+        ) else {
+            return;
+        };
+        match result {
+            Ok((route_path, scan)) => {
+                let count =
+                    crate::assets::editor_duplicates::group_duplicates(&scan.records, true, false)
+                        .len();
+                self.editor_duplicates_route = Some(route_path);
+                self.editor_duplicates_count = count;
+                self.editor_duplicates = Some(scan);
+                self.editor_duplicates_dirty = true;
+                if count > 0 {
+                    self.log_event(
+                        crate::gettext!("Editor DisplayName duplicates found: {}.", count),
+                        LogLevel::Warning,
+                    );
+                }
+            }
+            Err(error) => {
+                self.log_event(error, LogLevel::Warning);
+            }
+        }
     }
 
     fn poll_inventory_scan(&mut self) {
@@ -785,13 +870,21 @@ impl CheckerApp {
                             let timestamp = current_timestamp();
                             for issue in &result.structure_issues {
                                 self.push_log_entry(LogEntry {
-                                    text: crate::gettext!("[{}] Structure error: {}", timestamp, issue),
+                                    text: crate::gettext!(
+                                        "[{}] Structure error: {}",
+                                        timestamp,
+                                        issue
+                                    ),
                                     level: LogLevel::Warning,
                                 });
                             }
                             for error in &result.conversion_errors {
                                 self.push_log_entry(LogEntry {
-                                    text: crate::gettext!("[{}] Serz/XML error: {}", timestamp, error),
+                                    text: crate::gettext!(
+                                        "[{}] Serz/XML error: {}",
+                                        timestamp,
+                                        error
+                                    ),
                                     level: LogLevel::Error,
                                 });
                             }

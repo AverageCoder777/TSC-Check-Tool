@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use crate::assets::ap_picker_controller::ApPickerController;
+use crate::assets::editor_duplicates_controller::EditorDuplicatesController;
 use crate::assets::inventory_controller::InventoryController;
 use crate::assets::missing_assets_controller::MissingAssetsController;
 
@@ -35,6 +36,7 @@ thread_local! {
     static AP_PICKER_CONTROLLER: RefCell<Option<ApPickerController>> = const { RefCell::new(None) };
     static INCOMPLETE_FOLDERS_CONTROLLER: RefCell<Option<routes::IncompleteFoldersController>> = const { RefCell::new(None) };
     static ROUTE_PROPERTIES_WARNING_WINDOW: RefCell<Option<RoutePropertiesWarningWindow>> = const { RefCell::new(None) };
+    static EDITOR_DUPLICATES_CONTROLLER: RefCell<Option<EditorDuplicatesController>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn schedule_ui_sync() {
@@ -228,6 +230,15 @@ fn sync_ui(ui: &MainWindow) {
             .collect();
         ui.set_log_lines(slint::ModelRc::new(slint::VecModel::from(log_lines)));
         ui.set_has_result(app.result.is_some());
+        ui.set_editor_duplicates_count(app.editor_duplicates_count as i32);
+        if app.editor_duplicates_dirty {
+            EDITOR_DUPLICATES_CONTROLLER.with(|cell| {
+                if let Some(controller) = cell.borrow().as_ref() {
+                    controller.sync_from_app(&mut app);
+                }
+            });
+            app.editor_duplicates_dirty = false;
+        }
         ui.set_missing_assets_count(
             app.result
                 .as_ref()
@@ -436,6 +447,12 @@ fn main() {
         *cell.borrow_mut() = Some(missing_controller);
     });
 
+    let editor_duplicates_controller = EditorDuplicatesController::new(app_for_controllers.clone());
+    editor_duplicates_controller.bind();
+    EDITOR_DUPLICATES_CONTROLLER.with(|cell| {
+        *cell.borrow_mut() = Some(editor_duplicates_controller);
+    });
+
     let ap_picker_controller = ApPickerController::new(app_for_controllers.clone());
     ap_picker_controller.bind();
     AP_PICKER_CONTROLLER.with(|cell| {
@@ -449,6 +466,9 @@ fn main() {
             ui.set_selected_route(idx);
         }
         if let Ok(mut app) = app.lock() {
+            app.editor_duplicates = None;
+            app.editor_duplicates_count = 0;
+            app.editor_duplicates_route = None;
             let q = app.search_query.trim().to_lowercase();
             let filtered: Vec<&common::domain::Route> = app
                 .routes
@@ -642,6 +662,16 @@ fn main() {
             INCOMPLETE_FOLDERS_CONTROLLER.with(|cell| {
                 if let Some(controller) = cell.borrow().as_ref() {
                     controller.show(&app);
+                }
+            });
+        }
+    });
+    let app = app_for_controllers.clone();
+    ui.on_show_editor_duplicates(move || {
+        if let Ok(mut app) = app.lock() {
+            EDITOR_DUPLICATES_CONTROLLER.with(|cell| {
+                if let Some(controller) = cell.borrow().as_ref() {
+                    controller.show_window(&mut app);
                 }
             });
         }

@@ -17,7 +17,9 @@ pub struct ImageMip {
 pub fn image_mips_from_bytes(data: &[u8]) -> Result<Vec<ImageMip>, String> {
     if data.starts_with(b"SERZ") {
         let mut reader = SerzReader::new(data);
-        let mut root = reader.parse().map_err(|e| crate::gettext!("serz parse: {}",e))?;
+        let mut root = reader
+            .parse()
+            .map_err(|e| crate::gettext!("serz parse: {}", e))?;
         let mut mips = Vec::new();
         collect_serz_image_mips_owned(&mut root, &mut mips)?;
         return Ok(mips);
@@ -27,13 +29,16 @@ pub fn image_mips_from_bytes(data: &[u8]) -> Result<Vec<ImageMip>, String> {
     all_image_blocks(xml)
         .into_iter()
         .map(|block| {
-            let (width, height) = image_dimensions(block).ok_or(crate::gettext!("invalid mip dimensions"))?;
+            let (width, height) =
+                image_dimensions(block).ok_or(crate::gettext!("invalid mip dimensions"))?;
             let bytes = extract_blob_slice(block)
                 .map(hex_decode)
                 .unwrap_or_default();
             let declared = extract_blob_size(block) as usize;
             if declared > 0 && bytes.len() != declared {
-                return Err(crate::gettext!("XML mip blob size does not match its declared size"));
+                return Err(crate::gettext!(
+                    "XML mip blob size does not match its declared size"
+                ));
             }
             Ok(ImageMip {
                 format: extract_format(block),

@@ -308,7 +308,9 @@ pub fn decode_bc_to_rgba(
     let pixels = (width as usize)
         .checked_mul(height as usize)
         .ok_or(crate::gettext!("texture dimensions overflow"))?;
-    let rgba_bytes = pixels.checked_mul(4).ok_or(crate::gettext!("texture dimensions overflow"))?;
+    let rgba_bytes = pixels
+        .checked_mul(4)
+        .ok_or(crate::gettext!("texture dimensions overflow"))?;
 
     let mut image_u32 = vec![0u32; pixels];
     match format {

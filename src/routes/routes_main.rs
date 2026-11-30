@@ -197,9 +197,9 @@ pub(crate) fn scan_routes_with_cache(
         result: result.clone(),
     };
     let save_result = (|| {
-        let parent = cache_file
-            .parent()
-            .ok_or_else(|| crate::gettext!("Incorrect path to routes cache: {}", cache_file.display()))?;
+        let parent = cache_file.parent().ok_or_else(|| {
+            crate::gettext!("Incorrect path to routes cache: {}", cache_file.display())
+        })?;
         fs::create_dir_all(parent).map_err(|error| {
             crate::gettext!(
                 "Failed to create cache folder {}: {}",
@@ -330,11 +330,14 @@ pub(crate) fn inspect_route_folder(
     let children: Vec<(PathBuf, String, bool)> = fs::read_dir(path)
         .map_err(|error| crate::gettext!("Failed to read {}: {}", path.display(), error))?
         .map(|entry| {
-            let entry = entry
-                .map_err(|error| crate::gettext!("Error reading content {}: {}", path.display(), error))?;
+            let entry = entry.map_err(|error| {
+                crate::gettext!("Error reading content {}: {}", path.display(), error)
+            })?;
             let is_directory = entry
                 .file_type()
-                .map_err(|error| crate::gettext!("Failed to read {}: {}", entry.path().display(), error))?
+                .map_err(|error| {
+                    crate::gettext!("Failed to read {}: {}", entry.path().display(), error)
+                })?
                 .is_dir();
             Ok((
                 entry.path(),
@@ -419,16 +422,17 @@ pub(crate) fn inspect_route_folder(
     let mut total_size_bytes = 0u64;
 
     for entry in WalkDir::new(path).follow_links(false) {
-        let entry =
-            entry.map_err(|error| crate::gettext!("Error during check {}: {}", path.display(), error))?;
+        let entry = entry
+            .map_err(|error| crate::gettext!("Error during check {}: {}", path.display(), error))?;
         if entry.file_type().is_file()
             && entry
                 .file_name()
                 .to_string_lossy()
                 .eq_ignore_ascii_case("ScenarioProperties.xml")
         {
-            let bytes = fs::read(entry.path())
-                .map_err(|error| crate::gettext!("Failed to read {}: {}", entry.path().display(), error))?;
+            let bytes = fs::read(entry.path()).map_err(|error| {
+                crate::gettext!("Failed to read {}: {}", entry.path().display(), error)
+            })?;
             let contents = decode_xml_bytes(&bytes);
             let relative = entry
                 .path()
@@ -450,7 +454,9 @@ pub(crate) fn inspect_route_folder(
             file_count += 1;
             let size = entry
                 .metadata()
-                .map_err(|error| crate::gettext!("Failed to read {}: {}", entry.path().display(), error))?
+                .map_err(|error| {
+                    crate::gettext!("Failed to read {}: {}", entry.path().display(), error)
+                })?
                 .len();
             total_size_bytes += size;
             inventory.push(format!("[file, {size} bytes] {}", relative.display()));
@@ -464,10 +470,12 @@ pub(crate) fn inspect_route_folder(
         if *is_directory || !is_ap_archive(child_path) {
             continue;
         }
-        let archive_file = fs::File::open(child_path)
-            .map_err(|error| crate::gettext!("Failed to open archive {}: {}", child_path.display(), error))?;
-        let mut archive = ZipArchive::new(archive_file)
-            .map_err(|error| crate::gettext!("Failed to read archive {}: {}", child_path.display(), error))?;
+        let archive_file = fs::File::open(child_path).map_err(|error| {
+            crate::gettext!("Failed to open archive {}: {}", child_path.display(), error)
+        })?;
+        let mut archive = ZipArchive::new(archive_file).map_err(|error| {
+            crate::gettext!("Failed to read archive {}: {}", child_path.display(), error)
+        })?;
 
         // Читаем оглавление архива в памяти без seek, а через by_name открываем только нужные XML.
         let mut xml_to_read: Vec<(String, String, bool)> = Vec::new();
@@ -590,8 +598,9 @@ pub(crate) fn find_route_icon_with_cache(
     for entry in fs::read_dir(route_path)
         .map_err(|error| crate::gettext!("Failed to read {}: {}", route_path.display(), error))?
     {
-        let entry = entry
-            .map_err(|error| crate::gettext!("Error reading content {}: {}", route_path.display(), error))?;
+        let entry = entry.map_err(|error| {
+            crate::gettext!("Error reading content {}: {}", route_path.display(), error)
+        })?;
         let path = entry.path();
         if route_information.is_none()
             && entry
@@ -623,7 +632,9 @@ pub(crate) fn find_route_icon_with_cache(
             })?;
             if !entry
                 .file_type()
-                .map_err(|error| crate::gettext!("Failed to read {}: {}", entry.path().display(), error))?
+                .map_err(|error| {
+                    crate::gettext!("Failed to read {}: {}", entry.path().display(), error)
+                })?
                 .is_file()
             {
                 continue;
@@ -646,10 +657,12 @@ pub(crate) fn find_route_icon_with_cache(
 
     let mut archived_images = Vec::new();
     for archive_path in ap_archives {
-        let archive_file = fs::File::open(&archive_path)
-            .map_err(|error| crate::gettext!("Failed to open {}: {}", archive_path.display(), error))?;
-        let archive = ZipArchive::new(archive_file)
-            .map_err(|error| crate::gettext!("Failed to read {}: {}", archive_path.display(), error))?;
+        let archive_file = fs::File::open(&archive_path).map_err(|error| {
+            crate::gettext!("Failed to open {}: {}", archive_path.display(), error)
+        })?;
+        let archive = ZipArchive::new(archive_file).map_err(|error| {
+            crate::gettext!("Failed to read {}: {}", archive_path.display(), error)
+        })?;
         for name_res in archive.file_names() {
             let Ok(raw_name) = name_res else {
                 continue;
@@ -893,13 +906,14 @@ pub(crate) fn parse_route_name_tag(xml: &str) -> Option<String> {
 
 pub(crate) fn directory_contains_files(path: &Path) -> Result<bool, String> {
     for entry in WalkDir::new(path).follow_links(false).min_depth(1) {
-        let entry =
-            entry.map_err(|error| crate::gettext!("Error during check {}: {}", path.display(), error))?;
+        let entry = entry
+            .map_err(|error| crate::gettext!("Error during check {}: {}", path.display(), error))?;
         if entry.file_type().is_file() {
             let file_path = entry.path();
             if is_ap_archive(file_path) {
-                let file = fs::File::open(file_path)
-                    .map_err(|error| crate::gettext!("Failed to open {}: {}", file_path.display(), error))?;
+                let file = fs::File::open(file_path).map_err(|error| {
+                    crate::gettext!("Failed to open {}: {}", file_path.display(), error)
+                })?;
                 let archive = ZipArchive::new(file).map_err(|error| {
                     crate::gettext!("Failed to read archive {}: {}", file_path.display(), error)
                 })?;

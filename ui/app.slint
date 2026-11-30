@@ -14,6 +14,17 @@ import "./fonts/JetBrainsMono.ttf";
 import "./fonts/Inter-Var.ttf";
 import { TextureViewerWindow } from "texture_viewer.slint";
 export { TextureViewerWindow } from "texture_viewer.slint";
+import {
+    EditorDuplicatesWindow,
+    DuplicateGroupItem,
+    DuplicateEntryItem,
+} from "editor_duplicates.slint";
+export {
+    EditorDuplicatesWindow,
+    DuplicateGroupItem,
+    DuplicateEntryItem,
+} from "editor_duplicates.slint";
+
 import { GeoViewerWindow } from "geo_viewer.slint";
 export { GeoViewerWindow } from "geo_viewer.slint";
 
@@ -85,6 +96,7 @@ export component MainWindow inherits Window {
     in property <[ScenarioItem]> scenario-items: [];
     in-out property <int> selected-scenario: -1;
     in property <bool> has-result: false;
+    in property <int> editor-duplicates-count: 0;
 
     callback route-selected(int);
     callback search-changed(string);
@@ -99,6 +111,7 @@ export component MainWindow inherits Window {
     callback dismiss-incomplete-warning-once();
     callback dismiss-incomplete-warning-forever();
     callback show-incomplete-folders-list();
+    callback show-editor-duplicates();
 
     HorizontalLayout {
         VerticalBox {
@@ -417,6 +430,15 @@ export component MainWindow inherits Window {
                     text: @tr("Show all assets");
                     enabled: has-result;
                     clicked => { show-inventory(); }
+                }
+
+                Button {
+                    min-height: 30px;
+                    text: editor-duplicates-count > 0
+                        ? @tr("Editor duplicates ({})", editor-duplicates-count)
+                        : @tr("Editor duplicates");
+                    enabled: selected-route >= 0;
+                    clicked => { show-editor-duplicates(); }
                 }
 
                 Button {

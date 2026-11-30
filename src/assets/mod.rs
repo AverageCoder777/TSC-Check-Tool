@@ -14,6 +14,8 @@ mod umlaut;
 mod xml_reference;
 
 pub(crate) mod ap_picker_controller;
+pub(crate) mod editor_duplicates;
+pub(crate) mod editor_duplicates_controller;
 pub(crate) mod inventory_controller;
 pub(crate) mod inventory_ui;
 pub(crate) mod missing_assets_controller;
