@@ -1,6 +1,18 @@
 //! Shared filesystem/path helpers for RailWorks paths.
 
+use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+/// Время последней модификации файла в миллисекундах Unix epoch.
+pub fn modified_millis(metadata: &fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
+}
 
 pub fn clean_rw_path(input: &str) -> PathBuf {
     let cleaned = input.trim().trim_matches('"').trim_matches('\'').trim();

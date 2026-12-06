@@ -34,6 +34,12 @@ fn find_assets_root(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Является ли путь корнем всего каталога Assets (а не провайдером/продуктом).
+fn is_whole_assets_folder(path: &Path) -> bool {
+    let normalized = normalize_path(path);
+    find_assets_root(&normalized).is_some_and(|root| root == normalized)
+}
+
 pub fn validate_audit_folder(path: &Path) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Err(crate::gettext!(
@@ -41,17 +47,8 @@ pub fn validate_audit_folder(path: &Path) -> Result<PathBuf, String> {
         ));
     }
     let normalized = normalize_path(path);
-    let Some(assets_root) = find_assets_root(&normalized) else {
+    if find_assets_root(&normalized).is_none() {
         return Err(crate::gettext!("Folder must be inside RailWorks/Assets!"));
-    };
-    if normalized == assets_root
-        || normalized
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Assets"))
-    {
-        return Err(crate::gettext!(
-            "You can't scan the entire Assets catalog! Select the provider or product folder (for example, Assets/Kuju)."
-        ));
     }
     Ok(path.to_path_buf())
 }
@@ -87,6 +84,29 @@ impl AuditorController {
         self.bind_row_selected();
         self.bind_graphs();
         self.bind_file_actions();
+        self.bind_geo_hardlinks();
+    }
+    fn bind_geo_hardlinks(&self) {
+        let state = self.state.clone();
+        self.window.on_open_geo_hardlinks(move |folder_path| {
+            let folders: Vec<PathBuf> = folder_path
+                .as_str()
+                .split([';', ','])
+                .map(|s| s.trim().trim_matches('"').trim())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .collect();
+
+            let cache = state
+                .lock()
+                .ok()
+                .map(|s| Arc::clone(&s.full_asset_graph.content_cache));
+
+            // Для всего каталога Assets ищем дубликаты среди файлов всех типов.
+            let geo_only = !folders.iter().any(|p| is_whole_assets_folder(p));
+
+            crate::open_geo_hardlink_window(folders, cache, geo_only);
+        });
     }
 
     fn bind_pick_folder(&self) {
@@ -94,8 +114,8 @@ impl AuditorController {
         self.window.on_pick_folder(move || {
             let Some(w) = handle.upgrade() else { return };
             let current = w.get_folder_path().to_string();
-            let mut dialog = rfd::FileDialog::new()
-                .set_title(crate::gettext!("Select folder(s) to check."));
+            let mut dialog =
+                rfd::FileDialog::new().set_title(crate::gettext!("Select folder(s) to check."));
             if !current.is_empty() {
                 let first = current.split(';').next().unwrap_or("").trim();
                 let p = Path::new(first);
@@ -109,7 +129,12 @@ impl AuditorController {
                     .filter_map(|p| validate_audit_folder(&p).ok())
                     .collect();
                 if valid_folders.is_empty() {
-                    w.set_scan_status_text(crate::gettext!("Error: selected folders must be located inside Assets directory and not be Assets directory itself!").into());
+                    w.set_scan_status_text(
+                        crate::gettext!(
+                            "Error: selected folders must be located inside Assets directory!"
+                        )
+                        .into(),
+                    );
                     return;
                 }
                 let joined = valid_folders
@@ -117,7 +142,19 @@ impl AuditorController {
                     .map(|p| p.to_string_lossy())
                     .collect::<Vec<_>>()
                     .join("; ");
+                let has_whole_assets = valid_folders.iter().any(|p| is_whole_assets_folder(p));
                 w.set_folder_path(joined.into());
+                w.set_is_duplicates_mode(has_whole_assets);
+                if has_whole_assets {
+                    w.set_scan_status_text(
+                        crate::gettext!(
+                            "Whole Assets folder selected: only duplicate search (hash comparison) will run."
+                        )
+                        .into(),
+                    );
+                } else {
+                    w.set_scan_status_text(crate::gettext!("Ready for check").into());
+                }
             }
         });
     }
@@ -158,7 +195,47 @@ impl AuditorController {
                 }
             }
 
+            // Вся папка Assets: не строим граф зависимостей и таблицу проблем,
+            // а только ищем дубликаты по хэшам и открываем менеджер дубликатов.
+            if let Some(whole_assets) = paths
+                .iter()
+                .find(|p| is_whole_assets_folder(p))
+                .cloned()
+            {
+                if let Ok(mut s) = state.lock() {
+                    s.all_items.clear();
+                    s.display_items.clear();
+                    s.dependency_graph = Default::default();
+                    s.full_asset_graph = Default::default();
+                    s.is_scan_completed = true;
+                }
+
+                if let Some(w) = handle.upgrade() {
+                    w.set_folder_path(whole_assets.to_string_lossy().into_owned().into());
+                    w.set_is_scanning(false);
+                    w.set_is_scan_completed(true);
+                    w.set_is_duplicates_mode(true);
+                    w.set_scan_progress(0.0);
+                    w.set_filtered_rows(slint::ModelRc::new(slint::VecModel::default()));
+                    clear_selection(&w);
+                    w.set_count_all(0);
+                    w.set_count_geometry(0);
+                    w.set_count_textures(0);
+                    w.set_count_scripts(0);
+                    w.set_count_sounds(0);
+                    w.set_count_children(0);
+                    w.set_count_dead(0);
+                    w.set_scan_status_text(crate::gettext!(
+                        "Whole Assets folder: duplicate search mode (hash comparison only). Opening the duplicate manager..."
+                    ).into());
+                }
+
+                crate::open_geo_hardlink_window(vec![whole_assets], None, false);
+                return;
+            }
+
             if let Some(w) = handle.upgrade() {
+                w.set_is_duplicates_mode(false);
                 w.set_scan_progress(0.0);
                 w.set_scan_status_text(crate::gettext!("Preparing to check...").into());
                 w.set_filtered_rows(slint::ModelRc::new(slint::VecModel::default()));
@@ -768,4 +845,34 @@ pub(crate) fn map_broken_resources_to_ui(
         })
         .collect();
     slint::ModelRc::new(slint::VecModel::from(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn whole_assets_folder_is_detected_and_allowed() {
+        let dir = tempdir().unwrap();
+        let assets = dir.path().join("Assets");
+        let product = assets.join("Kuju").join("RailSimulator");
+        fs::create_dir_all(&product).unwrap();
+
+        assert!(is_whole_assets_folder(&assets));
+        assert!(!is_whole_assets_folder(&product));
+        assert_eq!(validate_audit_folder(&assets).unwrap(), assets);
+        assert!(validate_audit_folder(&product).is_ok());
+    }
+
+    #[test]
+    fn folder_outside_assets_is_rejected() {
+        let dir = tempdir().unwrap();
+        let outside = dir.path().join("NotAssets");
+        fs::create_dir_all(&outside).unwrap();
+
+        assert!(validate_audit_folder(&outside).is_err());
+        assert!(!is_whole_assets_folder(&outside));
+    }
 }

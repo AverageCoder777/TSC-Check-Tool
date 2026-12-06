@@ -10,8 +10,10 @@ use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::assets::geo_hardlink::FileContentCache;
 use crate::common::archive::ApArchiveCache;
-use crate::common::fs_utils::{normalize_path, strip_shader_prefix};
+use crate::common::fs_utils::{modified_millis, normalize_path, strip_shader_prefix};
+use crate::common::hash::{sha256_file, sha256_hex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AssetResourceKind {
@@ -58,6 +60,10 @@ pub struct FileAuditOutcome {
     pub parent: PathBuf,
     pub broken: Vec<BrokenResourceRef>,
     pub outgoing: Vec<PathBuf>,
+    /// SHA-256 исходных байтов файла (для всех прочитанных файлов).
+    pub content_hash: Option<String>,
+    pub content_size: u64,
+    pub modified_ms: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +78,8 @@ pub struct FullAssetGraph {
     pub forward_edges: HashMap<PathBuf, HashSet<PathBuf>>,
     pub missing_files: HashSet<PathBuf>,
     pub dead_files: HashSet<PathBuf>,
+    /// SHA-256 прочитанных аудитором файлов — переиспользуется geo-hardlink.
+    pub content_cache: Arc<FileContentCache>,
 }
 
 /// Потокобезопасный кэш содержимого директорий и папок провайдеров.
@@ -1569,10 +1577,21 @@ fn audit_one_file(
     ap_cache: &ApArchiveCache,
     dir_cache: &DirCache,
 ) -> FileAuditOutcome {
-    let xml = match crate::assets::read_serz_xml(file) {
-        Ok(x) => x,
+    let metadata = fs::metadata(file).ok();
+    let modified_ms = metadata.as_ref().and_then(modified_millis);
+
+    // Хэш считается по уже прочитанным байтам — без дополнительного чтения диска.
+    let read = crate::assets::read_serz_xml_with_hash(file)
+        .map(|(xml, hash, size)| (xml, Some(hash), size));
+
+    let (xml, content_hash, content_size) = match read {
+        Ok(value) => value,
         Err(_) => match fs::read(file) {
-            Ok(bytes) if bytes.starts_with(b"<?xm") => String::from_utf8_lossy(&bytes).into_owned(),
+            Ok(bytes) if bytes.starts_with(b"<?xm") => (
+                String::from_utf8_lossy(&bytes).into_owned(),
+                Some(sha256_hex(&bytes)),
+                bytes.len() as u64,
+            ),
             Ok(bytes) => {
                 let mut outgoing = Vec::new();
                 if file
@@ -1586,6 +1605,9 @@ fn audit_one_file(
                     parent: file.to_path_buf(),
                     broken: Vec::new(),
                     outgoing,
+                    content_hash: Some(sha256_hex(&bytes)),
+                    content_size: bytes.len() as u64,
+                    modified_ms,
                 };
             }
             _ => {
@@ -1593,6 +1615,9 @@ fn audit_one_file(
                     parent: file.to_path_buf(),
                     broken: Vec::new(),
                     outgoing: Vec::new(),
+                    content_hash: None,
+                    content_size: 0,
+                    modified_ms,
                 };
             }
         },
@@ -1693,6 +1718,9 @@ fn audit_one_file(
         parent: parent_file,
         broken,
         outgoing,
+        content_hash,
+        content_size,
+        modified_ms,
     }
 }
 
@@ -1747,6 +1775,8 @@ pub fn audit_folders_with_progress(
 
     let mut files: Vec<PathBuf> = Vec::new();
     let mut file_set: HashSet<PathBuf> = HashSet::new();
+    let mut all_files: Vec<PathBuf> = Vec::new();
+    let mut all_files_set: HashSet<PathBuf> = HashSet::new();
     let mut texture_files: Vec<PathBuf> = Vec::new();
     let mut texture_set: HashSet<PathBuf> = HashSet::new();
     let mut scripted_component_roots: HashSet<PathBuf> = HashSet::new();
@@ -1762,6 +1792,10 @@ pub fn audit_folders_with_progress(
                 continue;
             }
             let path = entry.path();
+            let owned_path = path.to_path_buf();
+            if all_files_set.insert(owned_path.clone()) {
+                all_files.push(owned_path);
+            }
             let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
                 continue;
             };
@@ -1826,6 +1860,13 @@ pub fn audit_folders_with_progress(
         }
     }
 
+    // Файлы, которые аудитор не разбирает (текстуры, скрипты, прочие ресурсы),
+    // но для которых тоже нужен SHA-256 для поиска дублей.
+    let to_hash: Vec<PathBuf> = all_files
+        .into_iter()
+        .filter(|p| !file_set.contains(p))
+        .collect();
+
     let threads = max_concurrent.max(1);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -1833,7 +1874,7 @@ pub fn audit_folders_with_progress(
         .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().unwrap());
 
     let processed = Arc::new(AtomicUsize::new(0));
-    let total_files = files.len();
+    let total_files = files.len() + to_hash.len();
 
     let results: Vec<FileAuditOutcome> = pool.install(|| {
         files
@@ -1855,9 +1896,13 @@ pub fn audit_folders_with_progress(
     let mut broken_all: Vec<BrokenResourceRef> = Vec::new();
     let mut outgoing_map: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
     let mut incoming_map: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+    let mut content_cache = FileContentCache::default();
 
     for r in results {
         insert_outcome_edges(&r, &mut outgoing_map, &mut incoming_map);
+        if let (Some(hash), Some(modified_ms)) = (r.content_hash.as_ref(), r.modified_ms) {
+            content_cache.insert(&r.parent, r.content_size, modified_ms, hash.clone());
+        }
         broken_all.extend(r.broken);
     }
 
@@ -1869,6 +1914,40 @@ pub fn audit_folders_with_progress(
     });
     for outcome in &extra_outcomes {
         insert_outcome_edges(outcome, &mut outgoing_map, &mut incoming_map);
+        if let (Some(hash), Some(modified_ms)) =
+            (outcome.content_hash.as_ref(), outcome.modified_ms)
+        {
+            content_cache.insert(
+                &outcome.parent,
+                outcome.content_size,
+                modified_ms,
+                hash.clone(),
+            );
+        }
+    }
+
+    // Дочитываем и хэшируем файлы, которые не участвовали в разборе зависимостей.
+    let hashed_extra: Vec<(PathBuf, u64, u64, String)> = pool.install(|| {
+        to_hash
+            .par_iter()
+            .filter_map(|path| {
+                let done = processed.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+                if let Some(cb) = &progress
+                    && total_files > 0
+                    && (done == total_files || done.is_multiple_of(10))
+                {
+                    cb(done, total_files);
+                }
+
+                let metadata = fs::metadata(path).ok()?;
+                let modified_ms = modified_millis(&metadata)?;
+                let hash = sha256_file(path).ok()?;
+                Some((path.clone(), metadata.len(), modified_ms, hash))
+            })
+            .collect()
+    });
+    for (path, size, modified_ms, hash) in hashed_extra {
+        content_cache.insert(&path, size, modified_ms, hash);
     }
 
     // Регистронезависимая дедупликация битых ссылок
@@ -1991,6 +2070,7 @@ pub fn audit_folders_with_progress(
         forward_edges: outgoing_map.clone(),
         missing_files,
         dead_files,
+        content_cache: Arc::new(content_cache),
     };
 
     (
@@ -2028,4 +2108,53 @@ pub fn sort_items(items: &mut [BrokenResourceRef], col: usize, asc: bool) {
         };
         if asc { cmp } else { cmp.reverse() }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn audit_collects_content_cache_for_all_files() {
+        let dir = tempdir().unwrap();
+        let assets = dir.path().join("Assets");
+        let product = assets.join("Kuju").join("RailSimulator");
+        fs::create_dir_all(&product).unwrap();
+        let geo = product.join("mesh.GeoPcDx");
+        let geo_content = b"<cHcGeometry />";
+        fs::write(&geo, geo_content).unwrap();
+        // Файл, который аудитор не разбирает как зависимость, но тоже должен
+        // попасть в кэш для поиска дублей.
+        let texture = product.join("body.TgPcDx");
+        let texture_content = b"SERZ\0\0\x01\0texture";
+        fs::write(&texture, texture_content).unwrap();
+        let plain = product.join("readme.txt");
+        let plain_content = b"some text";
+        fs::write(&plain, plain_content).unwrap();
+
+        let (_report, graph) = audit_folders_with_progress(
+            std::slice::from_ref(&product),
+            &assets,
+            1,
+            &ApArchiveCache::new(),
+            None,
+        );
+
+        for (path, content) in [
+            (&geo, geo_content.as_slice()),
+            (&texture, texture_content.as_slice()),
+            (&plain, plain_content.as_slice()),
+        ] {
+            let metadata = fs::metadata(path).unwrap();
+            let modified = modified_millis(&metadata).unwrap();
+            let expected = sha256_hex(content);
+            assert_eq!(
+                graph.content_cache.lookup(path, metadata.len(), modified),
+                Some(expected.as_str()),
+                "missing cache entry for {}",
+                path.display()
+            );
+        }
+    }
 }

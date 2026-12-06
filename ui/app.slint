@@ -28,6 +28,17 @@ export {
 import { GeoViewerWindow } from "geo_viewer.slint";
 export { GeoViewerWindow } from "geo_viewer.slint";
 
+import {
+    GeoHardlinkWindow,
+    GeoHardlinkGroupItem,
+    GeoHardlinkEntryItem,
+} from "geo_hardlink.slint";
+export {
+    GeoHardlinkWindow,
+    GeoHardlinkGroupItem,
+    GeoHardlinkEntryItem,
+} from "geo_hardlink.slint";
+
 export enum AuditorFilter {
     all,
     geometry,
@@ -2211,6 +2222,7 @@ export component FolderAuditorWindow inherits Window {
     in property <string> scan-status-text: @tr("Ready for check");
     in-out property <bool> is-scanning: false;
     in-out property <bool> is-scan-completed: false;
+    in-out property <bool> is-duplicates-mode: false;
     in property <string> editor-status: "";
     in property <[BrokenResourceItem]> filtered-rows: [];
 
@@ -2234,6 +2246,7 @@ export component FolderAuditorWindow inherits Window {
     callback show-graph-clicked();
     callback open-full-graph();
     callback open-global-graph();
+    callback open-geo-hardlinks(string);
 
     VerticalBox {
         padding: 16px;
@@ -2384,8 +2397,16 @@ export component FolderAuditorWindow inherits Window {
                 alignment: end;
 
                 Button {
+                    text: root.is-duplicates-mode ? @tr("Open duplicates") : @tr("Geo hardlinks");
+                    enabled: !root.is-scanning && root.is-scan-completed && root.folder-path != "";
+                    clicked => { root.open-geo-hardlinks(root.folder-path); }
+                    min-width: 150px;
+                    preferred-height: 32px;
+                }
+
+                Button {
                     text: @tr("Full graph");
-                    enabled: !root.is-scanning && root.is-scan-completed;
+                    enabled: !root.is-scanning && root.is-scan-completed && !root.is-duplicates-mode;
                     clicked => { root.open-full-graph(); }
                     min-width: 170px;
                     preferred-height: 32px;
@@ -2464,7 +2485,9 @@ export component FolderAuditorWindow inherits Window {
                 alignment: center;
 
                 Text {
-                    text: @tr("No problems found");
+                    text: root.is-duplicates-mode
+                        ? @tr("Duplicate search mode: results are shown in the duplicate manager window")
+                        : @tr("No problems found");
                     color: #6b7280;
                     font-size: 14px;
                     horizontal-alignment: center;

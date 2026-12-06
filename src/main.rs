@@ -23,6 +23,7 @@ use std::thread;
 
 use crate::assets::ap_picker_controller::ApPickerController;
 use crate::assets::editor_duplicates_controller::EditorDuplicatesController;
+use crate::assets::geo_hardlink_controller::GeoHardlinkController;
 use crate::assets::inventory_controller::InventoryController;
 use crate::assets::missing_assets_controller::MissingAssetsController;
 
@@ -37,6 +38,22 @@ thread_local! {
     static INCOMPLETE_FOLDERS_CONTROLLER: RefCell<Option<routes::IncompleteFoldersController>> = const { RefCell::new(None) };
     static ROUTE_PROPERTIES_WARNING_WINDOW: RefCell<Option<RoutePropertiesWarningWindow>> = const { RefCell::new(None) };
     static EDITOR_DUPLICATES_CONTROLLER: RefCell<Option<EditorDuplicatesController>> = const { RefCell::new(None) };
+    static GEO_HARDLINK_CONTROLLER: RefCell<Option<GeoHardlinkController>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn open_geo_hardlink_window(
+    initial_folders: Vec<std::path::PathBuf>,
+    content_cache: Option<std::sync::Arc<crate::assets::geo_hardlink::FileContentCache>>,
+    geo_only: bool,
+) {
+    GEO_HARDLINK_CONTROLLER.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        let ctrl = opt.get_or_insert_with(|| GeoHardlinkController::new(None));
+        if !initial_folders.is_empty() {
+            ctrl.set_folders_with_cache(initial_folders, content_cache, geo_only);
+        }
+        ctrl.show();
+    });
 }
 
 pub(crate) fn schedule_ui_sync() {

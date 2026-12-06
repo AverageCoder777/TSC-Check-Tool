@@ -1,0 +1,484 @@
+import {
+    VerticalBox,
+    HorizontalBox,
+    Button,
+    LineEdit,
+    ListView,
+    CheckBox,
+} from "std-widgets.slint";
+
+export struct GeoHardlinkGroupItem {
+    file_name: string,
+    canonical_path: string,
+    duplicates_count: int,
+    file_size_text: string,
+    reclaimable_text: string,
+    short_hash: string,
+    checked: bool,
+}
+
+export struct GeoHardlinkEntryItem {
+    relative_path: string,
+    full_path: string,
+    is_canonical: bool,
+    status_text: string,
+    is_linked: bool,
+}
+
+export component GeoHardlinkWindow inherits Window {
+    title: @tr("Geometry Hardlink Manager");
+    min-width: 980px;
+    min-height: 600px;
+
+    in property <string> target-folder-name: "";
+    in property <string> summary-text: "";
+    in-out property <string> search-query: "";
+    in-out property <bool> geo-only: true;
+
+    in property <[GeoHardlinkGroupItem]> groups: [];
+    in-out property <int> selected-group: -1;
+    in property <[GeoHardlinkEntryItem]> entries: [];
+    in-out property <int> selected-entry: -1;
+
+    in property <int> selected-groups-count: 0;
+    in property <string> selected-reclaimable-text: "0 MiB";
+    in property <bool> is-scanning: false;
+    in property <bool> is-applying: false;
+
+    property <bool> has_entry: selected-entry >= 0 && selected-entry < entries.length;
+    property <bool> can_apply: !is-scanning && !is-applying && selected-groups-count > 0;
+
+    callback select-folder();
+    callback rescan();
+    callback search-changed(string);
+    callback filter-changed(bool);
+    callback group-selected(int);
+    callback group-toggled(int, bool);
+    callback select-all-groups(bool);
+    callback entry-selected(int);
+    callback set-canonical-entry(int);
+    callback open-in-explorer(int);
+    callback copy-hash(string);
+    callback apply-hardlinks();
+    callback close-window();
+
+    VerticalBox {
+        padding: 10px;
+        spacing: 8px;
+
+        // Шапка окна: заголовок, счётчик групп, сводка по экономии места и кнопки папки/скана
+        HorizontalLayout {
+            spacing: 8px;
+
+            Text {
+                text: target-folder-name != ""
+                    ? (geo-only
+                        ? @tr("Geometry Hardlinks — {}", target-folder-name)
+                        : @tr("Duplicate Files — {}", target-folder-name))
+                    : (geo-only
+                        ? @tr("Geometry Hardlinks")
+                        : @tr("Duplicate Files"));
+                font-size: 16px;
+                font-weight: 700;
+                color: #ffffff;
+                vertical-alignment: center;
+                overflow: TextOverflow.elide;
+            }
+
+            Rectangle {
+                background: groups.length > 0 ? #1e3a5f : #1f3a2f;
+                border-radius: 4px;
+                min-width: 32px;
+                height: 22px;
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+
+                    Text {
+                        text: groups.length;
+                        color: groups.length > 0 ? #93c5fd : #34d399;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                text: summary-text;
+                font-size: 12px;
+                color: #9ca3af;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: TextOverflow.elide;
+            }
+
+            Button {
+                text: @tr("Choose folder...");
+                enabled: !is-scanning && !is-applying;
+                clicked => { root.select-folder(); }
+            }
+
+            Button {
+                text: is-scanning ? @tr("Scanning...") : @tr("Rescan");
+                enabled: !is-scanning && !is-applying;
+                clicked => { root.rescan(); }
+            }
+        }
+
+        // Панель поиска, фильтров и массового выделения
+        HorizontalLayout {
+            spacing: 10px;
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: @tr("Search by file name, path, or SHA-256 hash...");
+                text <=> search-query;
+                edited(text) => { root.search-changed(text); }
+            }
+
+            CheckBox {
+                text: @tr("*.GeoPcDx only");
+                checked <=> geo-only;
+                toggled => { root.filter-changed(root.geo-only); }
+            }
+
+            Button {
+                text: @tr("Select all");
+                enabled: groups.length > 0 && !is-scanning && !is-applying;
+                clicked => { root.select-all-groups(true); }
+            }
+
+            Button {
+                text: @tr("Unselect all");
+                enabled: groups.length > 0 && !is-scanning && !is-applying;
+                clicked => { root.select-all-groups(false); }
+            }
+        }
+
+        // Основная область: слева группы дубликатов по хэшу, справа файлы выбранной группы
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 8px;
+
+            // Левая колонка: группы идентичных файлов
+            Rectangle {
+                min-width: 370px;
+                preferred-width: 420px;
+                horizontal-stretch: 1;
+                background: #181b20;
+                border-color: #333333;
+                border-width: 1px;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 28px;
+                        background: #22252a;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            Text {
+                                text: @tr("Identical file group");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            Text {
+                                text: @tr("Savings");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: @tr("Dupes");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if groups.length == 0: VerticalBox {
+                        vertical-stretch: 1;
+                        alignment: center;
+
+                        Text {
+                            text: is-scanning
+                                ? @tr("Hashing files and searching for duplicates...")
+                                : @tr("No identical files found");
+                            color: #6b7280;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if groups.length > 0: ListView {
+                        vertical-stretch: 1;
+                        for g[i] in groups: Rectangle {
+                            height: 28px;
+                            background: i == selected-group ? #2b313c : (Math.mod(i, 2) == 0 ? #181b20 : #1c2026);
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 10px;
+                                spacing: 6px;
+
+                                CheckBox {
+                                    checked: g.checked;
+                                    enabled: !is-applying;
+                                    toggled => { root.group-toggled(i, self.checked); }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+
+                                    TouchArea {
+                                        clicked => {
+                                            selected-group = i;
+                                            selected-entry = -1;
+                                            root.group-selected(i);
+                                        }
+                                        double-clicked => {
+                                            root.copy-hash(g.short_hash);
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+
+                                            Text {
+                                                text: g.file_name;
+                                                font-size: 13px;
+                                                color: #f1f5f9;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                overflow: TextOverflow.elide;
+                                            }
+
+                                            Text {
+                                                text: g.reclaimable_text;
+                                                font-size: 11px;
+                                                color: #93c5fd;
+                                                vertical-alignment: center;
+                                            }
+
+                                            Rectangle {
+                                                background: #1e3a5f;
+                                                border-radius: 3px;
+                                                height: 20px;
+                                                min-width: 28px;
+                                                y: 4px;
+
+                                                HorizontalLayout {
+                                                    padding-left: 5px;
+                                                    padding-right: 5px;
+
+                                                    Text {
+                                                        text: "×" + g.duplicates_count;
+                                                        font-size: 11px;
+                                                        font-weight: 700;
+                                                        color: #bfdbfe;
+                                                        vertical-alignment: center;
+                                                        horizontal-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Правая колонка: эталон и дубликаты в выбранной группе
+            Rectangle {
+                horizontal-stretch: 2;
+                background: #181b20;
+                border-color: #333333;
+                border-width: 1px;
+                border-radius: 6px;
+                clip: true;
+
+                VerticalLayout {
+                    Rectangle {
+                        height: 28px;
+                        background: #22252a;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            Text {
+                                text: @tr("File path");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+
+                            Text {
+                                text: @tr("Role / Status");
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #cbd5e1;
+                                vertical-alignment: center;
+                                width: 110px;
+                                horizontal-alignment: right;
+                            }
+                        }
+                    }
+
+                    if entries.length == 0: VerticalBox {
+                        vertical-stretch: 1;
+                        alignment: center;
+
+                        Text {
+                            text: @tr("Select a file group on the left to inspect duplicate paths");
+                            color: #6b7280;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if entries.length > 0: ListView {
+                        vertical-stretch: 1;
+                        for item[i] in entries: Rectangle {
+                            height: 28px;
+                            background: i == selected-entry ? #2b313c : (Math.mod(i, 2) == 0 ? #181b20 : #1c2026);
+
+                            TouchArea {
+                                clicked => {
+                                    selected-entry = i;
+                                    root.entry-selected(i);
+                                }
+                                double-clicked => {
+                                    selected-entry = i;
+                                    root.open-in-explorer(i);
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: item.relative_path;
+                                        font-size: 12px;
+                                        font-family: "JetBrains Mono";
+                                        color: item.is_canonical ? #6ee7b7 : #e2e8f0;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        overflow: TextOverflow.elide;
+                                    }
+
+                                    Rectangle {
+                                        background: item.is_canonical
+                                            ? #1f3a2f
+                                            : (item.is_linked ? #1e3a5f : #2a2e37);
+                                        border-radius: 3px;
+                                        height: 20px;
+                                        width: 110px;
+                                        y: 4px;
+
+                                        Text {
+                                            text: item.is_canonical
+                                                ? @tr("Source")
+                                                : (item.is_linked ? @tr("Hardlinked") : @tr("Duplicate"));
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: item.is_canonical
+                                                ? #6ee7b7
+                                                : (item.is_linked ? #93c5fd : #94a3b8);
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Нижняя панель действий
+        HorizontalLayout {
+            min-height: 36px;
+            spacing: 8px;
+
+            Button {
+                text: @tr("Open in explorer");
+                enabled: root.has_entry;
+                clicked => { root.open-in-explorer(selected-entry); }
+            }
+
+            Button {
+                text: @tr("Set as source file");
+                enabled: root.has_entry && !entries[selected-entry].is_canonical && !is-applying;
+                clicked => { root.set-canonical-entry(selected-entry); }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            Text {
+                text: selected-groups-count > 0
+                    ? @tr("Selected: {} groups ({})", selected-groups-count, selected-reclaimable-text)
+                    : @tr("No groups selected");
+                font-size: 12px;
+                color: #9ca3af;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                min-width: 210px;
+                preferred-height: 32px;
+                border-radius: 4px;
+                background: !root.can_apply
+                    ? #262626
+                    : (apply_touch.pressed ? #047857 : (apply_touch.has-hover ? #10b981 : #059669));
+
+                apply_touch := TouchArea {
+                    enabled: root.can_apply;
+                    clicked => { root.apply-hardlinks(); }
+                }
+
+                Text {
+                    text: is-applying
+                        ? @tr("Linking files...")
+                        : @tr("Link selected ({})", selected-reclaimable-text);
+                    color: !root.can_apply ? #666666 : #ffffff;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Button {
+                text: @tr("Close");
+                enabled: !is-applying;
+                clicked => { root.close-window(); }
+            }
+        }
+    }
+}
