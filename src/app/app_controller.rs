@@ -17,6 +17,7 @@ use crate::common::domain::{
     IncompleteRouteFolder, MissingAsset, ReferencedAsset, Route, RouteScanOutcome, UmlautAsset,
 };
 use crate::common::fs_utils::clean_rw_path;
+use crate::common::progress::ScanProgress;
 use crate::common::translit::CharacterFixes;
 use crate::routes::clear_route_icon_cache;
 use crate::scenarios::read_route_scenarios;
@@ -116,6 +117,7 @@ pub(crate) struct CheckerApp {
     pub(crate) editor_duplicates_count: usize,
     pub(crate) editor_duplicates_dirty: bool,
     pub(crate) editor_duplicates_language: String,
+    pub(crate) editor_duplicates_progress: Arc<Mutex<ScanProgress>>,
     editor_duplicates_scan: Option<
         Receiver<
             Result<
@@ -201,6 +203,7 @@ impl Default for CheckerApp {
             editor_duplicates_count: 0,
             editor_duplicates_dirty: false,
             editor_duplicates_language: "English".to_owned(),
+            editor_duplicates_progress: Arc::new(Mutex::new(ScanProgress::default())),
             editor_duplicates_scan: None,
         }
     }
@@ -228,13 +231,27 @@ impl CheckerApp {
         let rw_path = self.clean_rw_path();
         let route_path = route.path;
         let lang = self.editor_duplicates_language.clone();
+        let progress_state = self.editor_duplicates_progress.clone();
+        if let Ok(mut progress) = progress_state.lock() {
+            *progress = ScanProgress {
+                fraction: 0.0,
+                status: crate::gettext!("Preparing to scan editor blueprints..."),
+            };
+        }
         let (tx, rx) = mpsc::channel();
         self.editor_duplicates_scan = Some(rx);
         thread::spawn(move || {
+            let progress_cb: crate::common::progress::ScanProgressCallback = Arc::new(move |p| {
+                if let Ok(mut progress) = progress_state.lock() {
+                    *progress = p;
+                }
+                crate::schedule_ui_sync();
+            });
             let res = crate::assets::editor_duplicates::scan_route_editor_blueprints(
                 &rw_path,
                 &route_path,
                 &lang,
+                Some(progress_cb),
             )
             .map(|scan| (route_path, scan));
             let _ = tx.send(res);
@@ -576,6 +593,11 @@ impl CheckerApp {
                 self.editor_duplicates_count = count;
                 self.editor_duplicates = Some(scan);
                 self.editor_duplicates_dirty = true;
+                if let Ok(mut progress) = self.editor_duplicates_progress.lock() {
+                    progress.fraction = 1.0;
+                    progress.status =
+                        crate::gettext!("Scan completed. Conflicting DisplayNames: {}.", count);
+                }
                 if count > 0 {
                     self.log_event(
                         crate::gettext!("Editor DisplayName duplicates found: {}.", count),
@@ -584,6 +606,9 @@ impl CheckerApp {
                 }
             }
             Err(error) => {
+                if let Ok(mut progress) = self.editor_duplicates_progress.lock() {
+                    progress.status = crate::gettext!("Scan failed: {}.", error);
+                }
                 self.log_event(error, LogLevel::Warning);
             }
         }

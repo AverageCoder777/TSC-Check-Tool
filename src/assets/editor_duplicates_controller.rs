@@ -230,7 +230,19 @@ impl EditorDuplicatesController {
             rebuild_and_apply(&self.weak, &mut st);
         }
 
+        self.sync_scan_progress(app);
+    }
+
+    /// Переносит в окно текущий прогресс фонового сканирования.
+    pub(crate) fn sync_scan_progress(&self, app: &CheckerApp) {
+        let progress = app
+            .editor_duplicates_progress
+            .lock()
+            .map(|progress| progress.clone())
+            .unwrap_or_default();
         if let Some(w) = self.weak.upgrade() {
+            w.set_scan_progress(progress.fraction.clamp(0.0, 1.0));
+            w.set_scan_status_text(progress.status.into());
             w.set_is_scanning(app.is_scanning_editor_duplicates());
         }
     }
@@ -252,7 +264,6 @@ impl EditorDuplicatesController {
 
         self.sync_from_app(app);
         if let Some(w) = self.weak.upgrade() {
-            w.set_is_scanning(app.is_scanning_editor_duplicates());
             let _ = w.show();
         }
     }

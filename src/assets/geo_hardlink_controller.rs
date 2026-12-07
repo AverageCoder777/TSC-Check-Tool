@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::assets::geo_hardlink::{
-    DuplicateGeoGroup, FileContentCache, GeoHardlinkPlan, apply_geo_hardlinks, plan_geo_hardlinks,
-    plan_geo_hardlinks_with_cache,
+    DuplicateGeoGroup, FileContentCache, GeoHardlinkPlan, apply_geo_hardlinks,
+    plan_geo_hardlinks_with_cache_and_progress,
 };
+use crate::common::progress::{ScanProgress, ScanProgressCallback};
 use crate::gettext;
 use crate::{GeoHardlinkEntryItem, GeoHardlinkGroupItem, GeoHardlinkWindow};
 
@@ -483,17 +484,43 @@ fn scan_and_sync(
     ui.set_groups(ModelRc::new(VecModel::default()));
     ui.set_entries(ModelRc::new(VecModel::default()));
     ui.set_summary_text(gettext!("Scanning files and hashing duplicates...").into());
+    ui.set_scan_progress(0.0);
+    ui.set_scan_status_text(gettext!("Collecting files...").into());
 
     let weak = ui.as_weak();
     let state = Arc::clone(state);
     let generation = Arc::clone(scan_generation);
+    let progress_generation = Arc::clone(scan_generation);
 
     std::thread::spawn(move || {
-        let plan_result = if content_cache.is_empty() {
-            plan_geo_hardlinks(&roots, ext_filter.as_deref())
-        } else {
-            plan_geo_hardlinks_with_cache(&roots, ext_filter.as_deref(), Some(&content_cache))
+        let progress_cb: ScanProgressCallback = {
+            let weak = weak.clone();
+            let generation = Arc::clone(&progress_generation);
+            Arc::new(move |progress: ScanProgress| {
+                if generation.load(Ordering::Relaxed) != generation_id {
+                    return;
+                }
+                let weak = weak.clone();
+                let generation = Arc::clone(&generation);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if generation.load(Ordering::Relaxed) != generation_id {
+                        return;
+                    }
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_scan_progress(progress.fraction.clamp(0.0, 1.0));
+                        ui.set_scan_status_text(progress.status.into());
+                    }
+                });
+            })
         };
+
+        let cache = (!content_cache.is_empty()).then_some(content_cache.as_ref());
+        let plan_result = plan_geo_hardlinks_with_cache_and_progress(
+            &roots,
+            ext_filter.as_deref(),
+            cache,
+            Some(progress_cb),
+        );
 
         let _ = slint::invoke_from_event_loop(move || {
             if generation.load(Ordering::SeqCst) != generation_id {
@@ -521,6 +548,8 @@ fn scan_and_sync(
                     }
 
                     ui.set_is_scanning(false);
+                    ui.set_scan_progress(1.0);
+                    ui.set_scan_status_text(gettext!("Scan completed.").into());
                     rebuild_filtered_and_sync(&ui, &state);
                     sync_entries_and_selection(&ui, &state);
                 }
@@ -534,6 +563,8 @@ fn scan_and_sync(
                         st.selected_entry = -1;
                     }
                     ui.set_is_scanning(false);
+                    ui.set_scan_progress(1.0);
+                    ui.set_scan_status_text(format!("{}: {err}", gettext!("Scan failed")).into());
                     ui.set_summary_text(format!("{}: {err}", gettext!("Scan failed")).into());
                     ui.set_groups(ModelRc::new(VecModel::default()));
                     ui.set_entries(ModelRc::new(VecModel::default()));

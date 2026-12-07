@@ -1377,3 +1377,45 @@ msgstr ""
 #, rust-format
 msgid "Failed to save name: {}"
 msgstr ""
+
+#: src/assets/editor_duplicates.rs
+msgid "Preparing to scan editor blueprints..."
+msgstr "Vorbereitung der Suche nach Editor-Duplikaten..."
+
+#: src/assets/editor_duplicates.rs
+#, rust-format
+msgid "Scan completed. Conflicting DisplayNames: {}."
+msgstr "Suche abgeschlossen. Konfliktierende DisplayNames: {}."
+
+#: src/app/app_controller.rs
+#, rust-format
+msgid "Scan failed: {}."
+msgstr "Suche fehlgeschlagen: {}."
+
+#: src/assets/editor_duplicates.rs
+#, rust-format
+msgid "Preparing products: {} / {}..."
+msgstr "Produkte werden vorbereitet: {} / {}..."
+
+#: src/assets/editor_duplicates.rs
+#, rust-format
+msgid "Reading blueprint files: {} / {}..."
+msgstr "Blueprint-Dateien werden gelesen: {} / {}..."
+
+#: src/assets/editor_duplicates.rs
+msgid "No blueprint files found."
+msgstr "Keine Blueprint-Dateien gefunden."
+
+#: src/assets/geo_hardlink.rs
+#, rust-format
+msgid "Collecting files: {}..."
+msgstr "Dateien werden gesammelt: {}..."
+
+#: src/assets/geo_hardlink.rs
+#, rust-format
+msgid "Hashing files: {} / {}..."
+msgstr "Dateien werden gehasht: {} / {}..."
+
+#: src/assets/geo_hardlink_controller.rs
+msgid "Scan completed."
+msgstr "Suche abgeschlossen."

@@ -5,10 +5,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::common::fs_utils::{modified_millis, normalize_path};
 use crate::common::hash::sha256_file;
+use crate::common::progress::{ScanProgress, ScanProgressCallback};
 
 #[derive(Clone, Debug)]
 pub struct DuplicateGeoGroup {
@@ -144,6 +145,7 @@ struct FileCandidate {
 /// Сканирует указанные корневые папки (например, папки рескинов) и находит группы
 /// идентичных по содержимому файлов. Если `extension_filter` задан, учитываются
 /// только файлы этого расширения (например, `GeoPcDx`), иначе — все файлы.
+#[allow(dead_code)]
 pub fn plan_geo_hardlinks(
     scan_roots: &[PathBuf],
     extension_filter: Option<&str>,
@@ -153,13 +155,35 @@ pub fn plan_geo_hardlinks(
 
 /// То же, что [`plan_geo_hardlinks`], но умеет переиспользовать SHA-256,
 /// который аудитор уже посчитал при чтении файлов.
+#[allow(dead_code)]
 pub(crate) fn plan_geo_hardlinks_with_cache(
     scan_roots: &[PathBuf],
     extension_filter: Option<&str>,
     content_cache: Option<&FileContentCache>,
 ) -> io::Result<GeoHardlinkPlan> {
+    plan_geo_hardlinks_with_cache_and_progress(scan_roots, extension_filter, content_cache, None)
+}
+
+/// Вариант [`plan_geo_hardlinks_with_cache`] с обратным вызовом прогресса.
+/// Нужен для окна поиска дублей, чтобы длительное хэширование не выглядело
+/// как зависание приложения.
+pub(crate) fn plan_geo_hardlinks_with_cache_and_progress(
+    scan_roots: &[PathBuf],
+    extension_filter: Option<&str>,
+    content_cache: Option<&FileContentCache>,
+    progress: Option<ScanProgressCallback>,
+) -> io::Result<GeoHardlinkPlan> {
     let mut files_by_size: HashMap<u64, Vec<FileCandidate>> = HashMap::new();
     let mut scanned_files = 0usize;
+
+    let mut report_collected = |count: usize| {
+        if let Some(callback) = &progress {
+            callback(ScanProgress {
+                fraction: 0.0,
+                status: crate::gettext!("Collecting files: {}...", count),
+            });
+        }
+    };
 
     for root in scan_roots {
         if !root.exists() {
@@ -170,8 +194,10 @@ pub(crate) fn plan_geo_hardlinks_with_cache(
             extension_filter,
             &mut files_by_size,
             &mut scanned_files,
+            &mut report_collected,
         )?;
     }
+    report_collected(scanned_files);
 
     // Оставляем только файлы с одинаковым размером (и минимум 2 экземпляра).
     // Хэшируем их параллельно: на всём каталоге Assets это основной объём работы.
@@ -181,25 +207,44 @@ pub(crate) fn plan_geo_hardlinks_with_cache(
         .flat_map(|(size, candidates)| candidates.into_iter().map(move |c| (size, c)))
         .collect();
     let total_candidates = candidates.len();
+    let hashed_count = AtomicUsize::new(0);
+    let last_reported_permille = AtomicUsize::new(0);
 
+    let total_for_progress = total_candidates.max(1);
     let hashed: Vec<(u64, String, PathBuf)> = candidates
         .into_par_iter()
         .filter_map(|(size, candidate)| {
-            let cached =
-                content_cache
-                    .zip(candidate.modified_ms)
-                    .and_then(|(cache, modified_ms)| {
-                        cache.lookup(&candidate.path, candidate.size, modified_ms)
-                    });
+            let result = (|| {
+                let cached =
+                    content_cache
+                        .zip(candidate.modified_ms)
+                        .and_then(|(cache, modified_ms)| {
+                            cache.lookup(&candidate.path, candidate.size, modified_ms)
+                        });
 
-            let hash = match cached {
-                Some(hash) => hash.to_string(),
-                // Заблокированный/недоступный файл не должен срывать весь скан
-                // (особенно при проверке всей папки Assets).
-                None => compute_file_hash(&candidate.path).ok()?,
-            };
+                let hash = match cached {
+                    Some(hash) => hash.to_string(),
+                    // Заблокированный/недоступный файл не должен срывать весь скан
+                    // (особенно при проверке всей папки Assets).
+                    None => compute_file_hash(&candidate.path).ok()?,
+                };
 
-            Some((size, hash, candidate.path))
+                Some((size, hash, candidate.path))
+            })();
+
+            let done = hashed_count.fetch_add(1, Ordering::Relaxed) + 1;
+            let permille = done.saturating_mul(1000) / total_for_progress;
+            let previous = last_reported_permille.fetch_max(permille, Ordering::Relaxed);
+            if permille > previous
+                && let Some(callback) = &progress
+            {
+                callback(ScanProgress {
+                    fraction: done as f32 / total_for_progress as f32,
+                    status: crate::gettext!("Hashing files: {} / {}...", done, total_candidates),
+                });
+            }
+
+            result
         })
         .collect();
     let skipped_unreadable = total_candidates.saturating_sub(hashed.len());
@@ -407,6 +452,7 @@ fn collect_loose_files(
     extension_filter: Option<&str>,
     out: &mut HashMap<u64, Vec<FileCandidate>>,
     scanned_files: &mut usize,
+    on_progress: &mut dyn FnMut(usize),
 ) -> io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -427,7 +473,7 @@ fn collect_loose_files(
         }
 
         if file_type.is_dir() {
-            collect_loose_files(&path, extension_filter, out, scanned_files)?;
+            collect_loose_files(&path, extension_filter, out, scanned_files, on_progress)?;
         } else if file_type.is_file() {
             if let Some(ext) = extension_filter {
                 let matches = path
@@ -445,6 +491,9 @@ fn collect_loose_files(
             };
             let len = metadata.len();
             *scanned_files += 1;
+            if *scanned_files % 256 == 0 {
+                on_progress(*scanned_files);
+            }
             out.entry(len).or_default().push(FileCandidate {
                 path,
                 size: len,

@@ -7,10 +7,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use walkdir::WalkDir;
 use zip::ZipArchive;
 
+use crate::common::progress::{ScanProgress, ScanProgressCallback};
 use crate::common::serz::{SerzNode, SerzReader};
 use crate::common::translit::decode_xml_text;
 use crate::routes::{decode_xml_bytes, is_suspicious_archive_member};
@@ -181,35 +183,251 @@ fn is_under_preload(rel_path: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case("preload"))
 }
 
+struct ProductSource {
+    set: BlueprintSetId,
+    product_dir: PathBuf,
+    disk_bins: Vec<(String, PathBuf)>,
+    ap_bins: Vec<ApBinSource>,
+}
+
+impl ProductSource {
+    fn total_bins(&self) -> usize {
+        self.disk_bins.len() + self.ap_bins.len()
+    }
+}
+
+struct ApBinSource {
+    archive_path: PathBuf,
+    member: String,
+    rel_win: String,
+}
+
+struct DiskWork {
+    set: BlueprintSetId,
+    rel_win: String,
+    full_path: PathBuf,
+}
+
+struct ApArchiveWork {
+    set: BlueprintSetId,
+    product_dir: PathBuf,
+    archive_path: PathBuf,
+    members: Vec<(String, String)>,
+}
+
+/// Считает файлы и сообщает прогресс не чаще, чем меняется доля выполненной работы.
+struct ProgressReporter {
+    callback: Option<ScanProgressCallback>,
+    total: usize,
+    done: AtomicUsize,
+    last_permille: AtomicUsize,
+}
+
+impl ProgressReporter {
+    fn new(callback: Option<ScanProgressCallback>, total: usize) -> Self {
+        Self {
+            callback,
+            total: total.max(1),
+            done: AtomicUsize::new(0),
+            last_permille: AtomicUsize::new(0),
+        }
+    }
+
+    fn advance(&self) {
+        self.add_done(1);
+    }
+
+    fn add_done(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let done = (self.done.fetch_add(count, Ordering::Relaxed) + count).min(self.total);
+        let permille = done.saturating_mul(1000) / self.total;
+        let previous = self.last_permille.fetch_max(permille, Ordering::Relaxed);
+        if permille <= previous {
+            return;
+        }
+        if let Some(callback) = &self.callback {
+            callback(ScanProgress {
+                fraction: 0.1 + 0.9 * (done as f32 / self.total as f32),
+                status: crate::gettext!("Reading blueprint files: {} / {}...", done, self.total),
+            });
+        }
+    }
+}
+
 /// Сканирует все `.bin` (на диске и в `.ap`) всех подключённых в маршруте продуктов.
 pub fn scan_route_editor_blueprints(
     rw_path: &Path,
     route_path: &Path,
     preferred_lang: &str,
+    progress: Option<ScanProgressCallback>,
 ) -> Result<EditorDuplicatesScan, String> {
     let sets = read_route_preloaded_sets(route_path)?;
     let assets_root = rw_path.join("Assets");
+    let total_sets = sets.len();
+    let discovered_sets = AtomicUsize::new(0);
 
-    let per_set: Vec<Option<(usize, Vec<EditorBlueprintRecord>)>> = sets
+    let sources: Vec<ProductSource> = sets
         .into_par_iter()
-        .map(|set| scan_product_dir(&assets_root, &set, preferred_lang))
+        .filter_map(|set| {
+            let source = discover_product_source(&assets_root, set);
+            let done = discovered_sets.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(callback) = &progress {
+                let fraction = if total_sets == 0 {
+                    0.0
+                } else {
+                    0.1 * done as f32 / total_sets as f32
+                };
+                callback(ScanProgress {
+                    fraction,
+                    status: crate::gettext!("Preparing products: {} / {}...", done, total_sets),
+                });
+            }
+            source
+        })
         .collect();
 
-    let mut scan = EditorDuplicatesScan::default();
-    for outcome in per_set.into_iter().flatten() {
-        scan.scanned_sets += 1;
-        scan.total_blueprints += outcome.0;
-        scan.records.extend(outcome.1);
+    let total_bins: usize = sources.iter().map(ProductSource::total_bins).sum();
+    let mut scan = EditorDuplicatesScan {
+        records: Vec::new(),
+        scanned_sets: sources.len(),
+        total_blueprints: total_bins,
+    };
+
+    if total_bins == 0 {
+        if let Some(callback) = &progress {
+            callback(ScanProgress {
+                fraction: 1.0,
+                status: crate::gettext!("No blueprint files found."),
+            });
+        }
+        return Ok(scan);
     }
 
+    if let Some(callback) = &progress {
+        callback(ScanProgress {
+            fraction: 0.1,
+            status: crate::gettext!("Reading blueprint files: 0 / {}...", total_bins),
+        });
+    }
+
+    let reporter = Arc::new(ProgressReporter::new(progress, total_bins));
+    let mut disk_work: Vec<DiskWork> = Vec::new();
+    let mut ap_work: Vec<ApArchiveWork> = Vec::new();
+
+    for source in sources {
+        let ProductSource {
+            set,
+            product_dir,
+            disk_bins,
+            ap_bins,
+        } = source;
+
+        disk_work.extend(disk_bins.into_iter().map(|(rel_win, full_path)| DiskWork {
+            set: set.clone(),
+            rel_win,
+            full_path,
+        }));
+
+        let mut current: Option<(PathBuf, Vec<(String, String)>)> = None;
+        for bin in ap_bins {
+            match current.as_mut() {
+                Some((archive_path, members)) if *archive_path == bin.archive_path => {
+                    members.push((bin.member, bin.rel_win));
+                }
+                _ => {
+                    if let Some((archive_path, members)) = current.take() {
+                        ap_work.push(ApArchiveWork {
+                            set: set.clone(),
+                            product_dir: product_dir.clone(),
+                            archive_path,
+                            members,
+                        });
+                    }
+                    current = Some((bin.archive_path, vec![(bin.member, bin.rel_win)]));
+                }
+            }
+        }
+        if let Some((archive_path, members)) = current {
+            ap_work.push(ApArchiveWork {
+                set: set.clone(),
+                product_dir: product_dir.clone(),
+                archive_path,
+                members,
+            });
+        }
+    }
+
+    let disk_records: Vec<EditorBlueprintRecord> = disk_work
+        .into_par_iter()
+        .filter_map(|work| {
+            let DiskWork {
+                set,
+                rel_win,
+                full_path,
+            } = work;
+            let record = fs::read(&full_path).ok().and_then(|bytes| {
+                parse_blueprint_bytes(&bytes, &set, rel_win, full_path, true, preferred_lang)
+            });
+            reporter.advance();
+            record
+        })
+        .collect();
+
+    let ap_records: Vec<Vec<EditorBlueprintRecord>> = ap_work
+        .into_par_iter()
+        .map(|work| {
+            let ApArchiveWork {
+                set,
+                product_dir,
+                archive_path,
+                members,
+            } = work;
+            let Ok(file) = fs::File::open(&archive_path) else {
+                reporter.add_done(members.len());
+                return Vec::new();
+            };
+            let Ok(mut archive) = ZipArchive::new(file) else {
+                reporter.add_done(members.len());
+                return Vec::new();
+            };
+
+            let mut raw_payloads: Vec<(String, Vec<u8>)> = Vec::with_capacity(members.len());
+            for (raw_name, rel_win) in members {
+                let Ok(mut member) = archive.by_name(&raw_name) else {
+                    reporter.advance();
+                    continue;
+                };
+                if !member.is_file()
+                    || is_suspicious_archive_member(member.size(), member.compressed_size())
+                {
+                    reporter.advance();
+                    continue;
+                }
+                let mut bytes = Vec::with_capacity(member.size().min(1024 * 1024) as usize);
+                if member.read_to_end(&mut bytes).is_ok() && bytes.starts_with(b"SERZ") {
+                    raw_payloads.push((rel_win, bytes));
+                }
+                reporter.advance();
+            }
+
+            raw_payloads
+                .into_par_iter()
+                .filter_map(|(rel_win, bytes)| {
+                    let disk_path = product_dir.join(&rel_win);
+                    parse_blueprint_bytes(&bytes, &set, rel_win, disk_path, false, preferred_lang)
+                })
+                .collect()
+        })
+        .collect();
+
+    scan.records.extend(disk_records);
+    scan.records.extend(ap_records.into_iter().flatten());
     Ok(scan)
 }
 
-fn scan_product_dir(
-    assets_root: &Path,
-    set: &BlueprintSetId,
-    preferred_lang: &str,
-) -> Option<(usize, Vec<EditorBlueprintRecord>)> {
+fn discover_product_source(assets_root: &Path, set: BlueprintSetId) -> Option<ProductSource> {
     let product_dir = assets_root.join(&set.provider).join(&set.product);
     if !product_dir.is_dir() {
         return None;
@@ -245,19 +463,15 @@ fn scan_product_dir(
         }
     }
 
-    let mut total_bins = disk_bins.len();
-
-    let mut records: Vec<EditorBlueprintRecord> = disk_bins
-        .into_par_iter()
-        .filter_map(|(rel_win, full_path)| {
-            let bytes = fs::read(&full_path).ok()?;
-            parse_blueprint_bytes(&bytes, set, rel_win, full_path, true, preferred_lang)
-        })
-        .collect();
-
-    // 2. Добираем .bin из .ap-архивов в корне продукта (пропуская перекрытые диском)
+    // 2. Добираем .bin из .ap-архивов в корне продукта (пропуская перекрытые диском).
+    let mut ap_bins: Vec<ApBinSource> = Vec::new();
     let Ok(dir_entries) = fs::read_dir(&product_dir) else {
-        return Some((total_bins, records));
+        return Some(ProductSource {
+            set,
+            product_dir,
+            disk_bins,
+            ap_bins,
+        });
     };
 
     for entry in dir_entries.flatten() {
@@ -272,60 +486,35 @@ fn scan_product_dir(
         let Ok(file) = fs::File::open(&ap_path) else {
             continue;
         };
-        let Ok(mut archive) = ZipArchive::new(file) else {
+        let Ok(archive) = ZipArchive::new(file) else {
             continue;
         };
 
-        let bin_members: Vec<(String, String)> = archive
-            .file_names()
-            .filter_map(Result::ok)
-            .filter(|raw| {
-                !raw.ends_with(['/', '\\'])
-                    && Path::new(raw.as_ref())
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
-                    && !is_under_preload(raw.as_ref())
-            })
-            .filter_map(|raw| {
-                let rel_win = raw.replace('/', "\\");
-                let key = rel_win.to_lowercase();
-                if seen_rel_lower.insert(key) {
-                    Some((raw.into_owned(), rel_win))
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        total_bins += bin_members.len();
-
-        let mut raw_payloads: Vec<(String, Vec<u8>)> = Vec::with_capacity(bin_members.len());
-        for (raw_name, rel_win) in bin_members {
-            let Ok(mut member) = archive.by_name(&raw_name) else {
-                continue;
-            };
-            if !member.is_file()
-                || is_suspicious_archive_member(member.size(), member.compressed_size())
-            {
+        for raw in archive.file_names().filter_map(Result::ok).filter(|raw| {
+            !raw.ends_with(['/', '\\'])
+                && Path::new(raw.as_ref())
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+                && !is_under_preload(raw.as_ref())
+        }) {
+            let rel_win = raw.replace('/', "\\");
+            if !seen_rel_lower.insert(rel_win.to_lowercase()) {
                 continue;
             }
-            let mut bytes = Vec::with_capacity(member.size().min(1024 * 1024) as usize);
-            if member.read_to_end(&mut bytes).is_ok() && bytes.starts_with(b"SERZ") {
-                raw_payloads.push((rel_win, bytes));
-            }
+            ap_bins.push(ApBinSource {
+                archive_path: ap_path.clone(),
+                member: raw.into_owned(),
+                rel_win,
+            });
         }
-
-        let ap_records: Vec<EditorBlueprintRecord> = raw_payloads
-            .into_par_iter()
-            .filter_map(|(rel_win, bytes)| {
-                let disk_path = product_dir.join(&rel_win);
-                parse_blueprint_bytes(&bytes, set, rel_win, disk_path, false, preferred_lang)
-            })
-            .collect();
-        records.extend(ap_records);
     }
 
-    Some((total_bins, records))
+    Some(ProductSource {
+        set,
+        product_dir,
+        disk_bins,
+        ap_bins,
+    })
 }
 
 fn parse_blueprint_bytes(

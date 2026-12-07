@@ -44,6 +44,8 @@ export component GeoHardlinkWindow inherits Window {
     in property <string> selected-reclaimable-text: "0 MiB";
     in property <bool> is-scanning: false;
     in property <bool> is-applying: false;
+    in property <float> scan-progress: 0.0;
+    in property <string> scan-status-text: "";
 
     property <bool> has_entry: selected-entry >= 0 && selected-entry < entries.length;
     property <bool> can_apply: !is-scanning && !is-applying && selected-groups-count > 0;
@@ -155,6 +157,31 @@ export component GeoHardlinkWindow inherits Window {
                 text: @tr("Unselect all");
                 enabled: groups.length > 0 && !is-scanning && !is-applying;
                 clicked => { root.select-all-groups(false); }
+            }
+        }
+
+        if is-scanning: VerticalLayout {
+            spacing: 4px;
+
+            Rectangle {
+                height: 4px;
+                background: #333333;
+                border-radius: 2px;
+
+                Rectangle {
+                    x: 0px;
+                    width: max(0px, root.scan-progress * parent.width);
+                    height: 100%;
+                    background: #3b82f6;
+                    border-radius: 2px;
+                }
+            }
+
+            Text {
+                text: root.scan-status-text;
+                font-size: 12px;
+                color: #60a5fa;
+                vertical-alignment: center;
             }
         }
 

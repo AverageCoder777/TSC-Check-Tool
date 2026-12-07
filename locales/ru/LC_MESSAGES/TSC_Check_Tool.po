@@ -2579,3 +2579,45 @@ msgstr "Не удалось сохранить имя: {}"
 #~ msgctxt "AssetInventoryWindow"
 #~ msgid "Delete from route"
 #~ msgstr "Удалить из маршрута"
+
+#: src/assets/editor_duplicates.rs
+msgid "Preparing to scan editor blueprints..."
+msgstr "Подготовка к поиску дублей редактора..."
+
+#: src/assets/editor_duplicates.rs
+#, rust-format
+msgid "Scan completed. Conflicting DisplayNames: {}."
+msgstr "Поиск завершён. Конфликтующих DisplayName: {}."
+
+#: src/app/app_controller.rs
+#, rust-format
+msgid "Scan failed: {}."
+msgstr "Не удалось выполнить поиск: {}."
+
+#: src/assets/editor_duplicates.rs
+#, rust-format
+msgid "Preparing products: {} / {}..."
+msgstr "Подготовка продуктов: {} / {}..."
+
+#: src/assets/editor_duplicates.rs
+#, rust-format
+msgid "Reading blueprint files: {} / {}..."
+msgstr "Чтение файлов Blueprint: {} / {}..."
+
+#: src/assets/editor_duplicates.rs
+msgid "No blueprint files found."
+msgstr "Файлы Blueprint не найдены."
+
+#: src/assets/geo_hardlink.rs
+#, rust-format
+msgid "Collecting files: {}..."
+msgstr "Сбор файлов: {}..."
+
+#: src/assets/geo_hardlink.rs
+#, rust-format
+msgid "Hashing files: {} / {}..."
+msgstr "Хэширование файлов: {} / {}..."
+
+#: src/assets/geo_hardlink_controller.rs
+msgid "Scan completed."
+msgstr "Поиск завершён."

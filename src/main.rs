@@ -256,6 +256,11 @@ fn sync_ui(ui: &MainWindow) {
             });
             app.editor_duplicates_dirty = false;
         }
+        EDITOR_DUPLICATES_CONTROLLER.with(|cell| {
+            if let Some(controller) = cell.borrow().as_ref() {
+                controller.sync_scan_progress(&app);
+            }
+        });
         ui.set_missing_assets_count(
             app.result
                 .as_ref()
