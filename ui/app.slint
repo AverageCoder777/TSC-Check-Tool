@@ -71,9 +71,15 @@ export struct BrokenResourceItem {
     id: int,
     kind_str: string,
     expected_path: string,
-    parent_file: string,
+    source_dir: string,
+    source_name: string,
     sources_count: int,
     is_dead: bool,
+}
+
+export struct RefLinkItem {
+    display: string,
+    path: string,
 }
 
 export struct LogLine {
@@ -2211,8 +2217,8 @@ export component FolderAuditorWindow inherits Window {
 
     in-out property <bool> is-selected-texture: false;
     in-out property <bool> has-missing-file-selected: false;
-    in-out property <string> incoming-refs-preview: "";
-    in-out property <string> outgoing-refs-preview: "";
+    in-out property <[RefLinkItem]> incoming-refs: [];
+    in-out property <string> incoming-refs-note: "";
 
     in-out property <length> col-kind-width: 140px;
     in-out property <length> col-missing-width: 380px;
@@ -2238,9 +2244,8 @@ export component FolderAuditorWindow inherits Window {
     callback start-audit(string);
     callback filter-changed(AuditorFilter);
     callback row-selected(int);
-    callback open-source-file(int);
+    callback open-reference(string);
     callback open-missing-target-folder(int);
-    callback edit-in-vscode(int);
     callback preview-texture(int);
     callback sort-column(int);
     callback show-graph-clicked();
@@ -2533,13 +2538,35 @@ export component FolderAuditorWindow inherits Window {
                             }
                         }
 
-                        Text {
-                            text: item.parent_file;
-                            horizontal-alignment: left;
-                            vertical-alignment: center;
+                        HorizontalLayout {
                             horizontal-stretch: 1;
-                            color: item.is_dead ? #f3f4f6 : #9ca3af;
-                            overflow: elide;
+                            spacing: 0px;
+
+                            Text {
+                                text: item.source_dir;
+                                horizontal-stretch: 1;
+                                horizontal-alignment: left;
+                                vertical-alignment: center;
+                                color: item.is_dead ? #8b93a1 : #6b7280;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: item.source_name;
+                                horizontal-alignment: left;
+                                vertical-alignment: center;
+                                color: item.is_dead ? #f9fafb : #e5e7eb;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+
+                            if item.sources_count > 1: Text {
+                                text: @tr(" +{} sources", item.sources_count - 1);
+                                horizontal-alignment: left;
+                                vertical-alignment: center;
+                                color: #6b7280;
+                                overflow: elide;
+                            }
                         }
                     }
 
@@ -2553,41 +2580,67 @@ export component FolderAuditorWindow inherits Window {
         if root.selected-row-index >= 0: VerticalBox {
             padding: 0px;
             spacing: 8px;
+            vertical-stretch: 0;
 
-            HorizontalBox {
+            VerticalBox {
                 padding: 0px;
-                spacing: 16px;
+                spacing: 2px;
+                vertical-stretch: 0;
+                alignment: start;
 
                 Text {
-                    text: @tr("Incoming links: ") + root.incoming-refs-preview;
+                    text: @tr("Incoming links:");
                     font-size: 11px;
                     color: #9ca3af;
+                }
+
+                if root.incoming-refs.length == 0: Text {
+                    text: root.incoming-refs-note;
+                    font-size: 11px;
+                    color: #6b7280;
                     overflow: elide;
                 }
 
-                Text {
-                    text: @tr("Outgoing links: ") + root.outgoing-refs-preview;
-                    font-size: 11px;
-                    color: #9ca3af;
-                    overflow: elide;
+                if root.incoming-refs.length > 0: Rectangle {
+                    height: min(110px, root.incoming-refs.length * 24px);
+                    vertical-stretch: 0;
+                    background: #14171c;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: #282c34;
+
+                    ListView {
+                        for ref-item[idx] in root.incoming-refs: Rectangle {
+                            height: 24px;
+                            background: Math.mod(idx, 2) == 0 ? #14171c : #181b20;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+
+                                Text {
+                                    text: ref-item.display;
+                                    horizontal-stretch: 1;
+                                    horizontal-alignment: left;
+                                    vertical-alignment: center;
+                                    font-size: 11px;
+                                    color: #93c5fd;
+                                    overflow: elide;
+                                }
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-reference(ref-item.path); }
+                            }
+                        }
+                    }
                 }
             }
 
             HorizontalBox {
                 padding: 0px;
                 spacing: 8px;
-
-                Button {
-                    text: @tr("Open folder of source file");
-                    enabled: !root.is-scanning;
-                    clicked => { root.open-source-file(root.selected-row-index); }
-                }
-
-                Button {
-                    text: @tr("Open source file");
-                    enabled: !root.is-scanning;
-                    clicked => { root.edit-in-vscode(root.selected-row-index); }
-                }
 
                 if root.has-missing-file-selected: Button {
                     text: @tr("Open folder of missing file");

@@ -577,23 +577,13 @@ msgstr "Проблем не найдено"
 
 #: ui\app.slint:2497
 msgctxt "FolderAuditorWindow"
-msgid "Incoming links: "
-msgstr "Входящие ссылки: "
+msgid "Incoming links:"
+msgstr "Входящие ссылки:"
 
 #: ui\app.slint:2504
 msgctxt "FolderAuditorWindow"
-msgid "Outgoing links: "
-msgstr "Исходящие ссылки: "
-
-#: ui\app.slint:2516
-msgctxt "FolderAuditorWindow"
-msgid "Open folder of source file"
-msgstr "Открыть папку источника"
-
-#: ui\app.slint:2522
-msgctxt "FolderAuditorWindow"
-msgid "Open source file"
-msgstr "Открыть источник"
+msgid " +{} sources"
+msgstr " +{} источн."
 
 #: ui\app.slint:2528
 msgctxt "FolderAuditorWindow"
@@ -1629,6 +1619,11 @@ msgstr "Не удалось построить полный граф: {}"
 #, rust-format
 msgid "Parent folder opened in explorer: {}."
 msgstr "Родительская папка открыта в проводнике: {}."
+
+#: .\target\i18n_src\auditor\auditor_controller.rs:640
+#, rust-format
+msgid "File opened in explorer: {}."
+msgstr "Файл открыт в проводнике: {}."
 
 #: .\target\i18n_src\auditor\auditor_controller.rs:604
 msgid "Select element is not .bin/.GeoPcDx/.XSec"

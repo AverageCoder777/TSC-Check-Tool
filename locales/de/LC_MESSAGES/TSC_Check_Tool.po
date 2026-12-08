@@ -574,22 +574,12 @@ msgstr ""
 
 #: ui\app.slint:2507
 msgctxt "FolderAuditorWindow"
-msgid "Incoming links: "
+msgid "Incoming links:"
 msgstr ""
 
 #: ui\app.slint:2514
 msgctxt "FolderAuditorWindow"
-msgid "Outgoing links: "
-msgstr ""
-
-#: ui\app.slint:2526
-msgctxt "FolderAuditorWindow"
-msgid "Open folder of source file"
-msgstr ""
-
-#: ui\app.slint:2532
-msgctxt "FolderAuditorWindow"
-msgid "Open source file"
+msgid " +{} sources"
 msgstr ""
 
 #: ui\app.slint:2538
@@ -1108,6 +1098,11 @@ msgstr ""
 #: .\target\i18n_src\auditor\auditor_controller.rs:564
 #, rust-format
 msgid "Parent folder opened in explorer: {}."
+msgstr ""
+
+#: .\target\i18n_src\auditor\auditor_controller.rs:640
+#, rust-format
+msgid "File opened in explorer: {}."
 msgstr ""
 
 #: .\target\i18n_src\common\external_editor.rs:78

@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,6 @@ use crate::auditor::auditor_main::{
 };
 use crate::auditor::graph_view::{generate_full_directory_graph, open_dependency_graph_in_browser};
 use crate::common::archive::ApArchiveCache;
-use crate::common::external_editor::open_and_sync_with_vscode;
 use crate::common::fs_utils::{normalize_path, to_assets_relative_display};
 #[cfg(windows)]
 use crate::common::windows::open_in_explorer;
@@ -455,14 +453,11 @@ impl AuditorController {
         self.window.on_row_selected(move |row| {
             let Some(w) = handle.upgrade() else { return };
             if row < 0 {
-                w.set_incoming_refs_preview("".into());
-                w.set_outgoing_refs_preview("".into());
-                w.set_is_selected_texture(false);
-                w.set_has_missing_file_selected(false);
+                clear_selection(&w);
                 return;
             }
 
-            let (is_tex, has_missing, incoming, outgoing) = state
+            let (is_tex, has_missing, incoming_refs, incoming_note) = state
                 .lock()
                 .ok()
                 .and_then(|s| {
@@ -472,38 +467,21 @@ impl AuditorController {
                     let has_missing = item.kind != AssetResourceKind::Unused
                         && !item.expected_path.to_string_lossy().trim().is_empty();
 
-                    let key = dependency_key(primary_item_path(item));
-                    let outgoing_set = s.dependency_graph.outgoing.get(&key);
-
-                    let incoming_str = if item.all_parents.is_empty() {
-                        crate::gettext!(
-                            "Not used by any blueprint (.bin) or a mesh (.GeoPcDx) in the product"
-                        )
-                    } else {
-                        item.all_parents
-                            .iter()
-                            .map(|p| to_assets_relative_display(p))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    };
-                    let outgoing_str =
-                        format_refs_preview(outgoing_set, &crate::gettext!("No dependencies"));
-                    Some((is_tex, has_missing, incoming_str, outgoing_str))
+                    let (refs, note) = map_incoming_refs_to_ui(item);
+                    Some((is_tex, has_missing, refs, note))
                 })
                 .unwrap_or_else(|| {
                     (
                         false,
                         false,
-                        crate::gettext!(
-                            "Not used by any blueprint (.bin) or a mesh (.GeoPcDx) in the product"
-                        ),
-                        crate::gettext!("No dependencies"),
+                        slint::ModelRc::new(slint::VecModel::<crate::RefLinkItem>::default()),
+                        String::new(),
                     )
                 });
 
             w.set_selected_row_index(row);
-            w.set_incoming_refs_preview(incoming.into());
-            w.set_outgoing_refs_preview(outgoing.into());
+            w.set_incoming_refs(incoming_refs);
+            w.set_incoming_refs_note(incoming_note.into());
             w.set_is_selected_texture(is_tex);
             w.set_has_missing_file_selected(has_missing);
         });
@@ -599,36 +577,6 @@ impl AuditorController {
         {
             let state = self.state.clone();
             let app = self.app.clone();
-            self.window.on_open_source_file(move |row| {
-                if row < 0 {
-                    return;
-                }
-                let target_path = state.lock().ok().and_then(|s| {
-                    s.display_items
-                        .get(row as usize)
-                        .map(|item| item.parent_file.clone())
-                });
-                if let Some(path) = target_path {
-                    if let Ok(mut app) = app.lock() {
-                        app.log_event(
-                            crate::gettext!(
-                                "Parent folder opened in explorer: {}.",
-                                path.display()
-                            ),
-                            LogLevel::Info,
-                        );
-                        crate::schedule_ui_sync();
-                    }
-                    println!("[Auditor] Opening path: {path:?}");
-                    #[cfg(windows)]
-                    open_in_explorer(&path);
-                }
-            });
-        }
-
-        {
-            let state = self.state.clone();
-            let app = self.app.clone();
             self.window.on_open_missing_target_folder(move |row| {
                 if row < 0 {
                     return;
@@ -656,58 +604,22 @@ impl AuditorController {
         }
 
         {
-            let handle = self.weak.clone();
-            let state = self.state.clone();
-            self.window.on_edit_in_vscode(move |row| {
-                if row < 0 {
+            let app = self.app.clone();
+            self.window.on_open_reference(move |path| {
+                let path = PathBuf::from(path.as_str());
+                if path.as_os_str().is_empty() {
                     return;
                 }
-                let item_paths = state.lock().ok().and_then(|s| {
-                    s.display_items
-                        .get(row as usize)
-                        .map(|i| (i.parent_file.clone(), i.expected_path.clone()))
-                });
-                let Some((parent_file, expected_path)) = item_paths else {
-                    return;
-                };
-
-                let asset_path = if is_editable_asset(&parent_file) {
-                    parent_file
-                } else if is_editable_asset(&expected_path) {
-                    expected_path
-                } else {
-                    if let Some(win) = handle.upgrade() {
-                        win.set_editor_status(
-                            crate::gettext!("Select element is not .bin/.GeoPcDx/.XSec").into(),
-                        );
-                    }
-                    return;
-                };
-
-                let thread_handle = handle.clone();
-                std::thread::spawn(move || {
-                    let cb_handle = thread_handle.clone();
-                    let callback = move |res: Result<String, String>| {
-                        let msg = match res {
-                            Ok(s) => s,
-                            Err(e) => format!("x {e}"),
-                        };
-                        let h = cb_handle.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = h.upgrade() {
-                                win.set_editor_status(msg.into());
-                            }
-                        });
-                    };
-
-                    if let Err(e) = open_and_sync_with_vscode(&asset_path, callback) {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = thread_handle.upgrade() {
-                                win.set_editor_status(format!("x {e}").into());
-                            }
-                        });
-                    }
-                });
+                if let Ok(mut app) = app.lock() {
+                    app.log_event(
+                        crate::gettext!("File opened in explorer: {}.", path.display()),
+                        LogLevel::Info,
+                    );
+                    crate::schedule_ui_sync();
+                }
+                println!("[Auditor] Opening referenced file: {path:?}");
+                #[cfg(windows)]
+                open_in_explorer(&path);
             });
         }
     }
@@ -749,8 +661,10 @@ fn clear_selection(w: &FolderAuditorWindow) {
     w.set_selected_row_index(-1);
     w.set_is_selected_texture(false);
     w.set_has_missing_file_selected(false);
-    w.set_incoming_refs_preview("".into());
-    w.set_outgoing_refs_preview("".into());
+    w.set_incoming_refs(slint::ModelRc::new(
+        slint::VecModel::<crate::RefLinkItem>::default(),
+    ));
+    w.set_incoming_refs_note("".into());
 }
 
 fn primary_item_path(item: &BrokenResourceRef) -> &Path {
@@ -774,28 +688,42 @@ fn is_existing_texture(path: &Path) -> bool {
     is_tex_ext && path.is_file()
 }
 
-fn is_editable_asset(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        e.eq_ignore_ascii_case("bin")
-            || e.eq_ignore_ascii_case("geopcdx")
-            || e.eq_ignore_ascii_case("xsec")
-    })
+fn map_incoming_refs_to_ui(
+    item: &BrokenResourceRef,
+) -> (slint::ModelRc<crate::RefLinkItem>, String) {
+    if item.kind == AssetResourceKind::Unused || item.all_parents.is_empty() {
+        return (
+            slint::ModelRc::new(slint::VecModel::<crate::RefLinkItem>::default()),
+            crate::gettext!("Not used by any blueprint (.bin) or a mesh (.GeoPcDx) in the product")
+                .to_string(),
+        );
+    }
+
+    let mut parents: Vec<&PathBuf> = item.all_parents.iter().collect();
+    parents.sort_by(|a, b| {
+        a.to_string_lossy()
+            .to_ascii_lowercase()
+            .cmp(&b.to_string_lossy().to_ascii_lowercase())
+    });
+
+    let rows: Vec<crate::RefLinkItem> = parents
+        .into_iter()
+        .map(|p| crate::RefLinkItem {
+            display: to_assets_relative_display(p).into(),
+            path: p.to_string_lossy().into_owned().into(),
+        })
+        .collect();
+
+    (
+        slint::ModelRc::new(slint::VecModel::from(rows)),
+        String::new(),
+    )
 }
 
-fn format_refs_preview(set: Option<&HashSet<PathBuf>>, empty: &str) -> String {
-    let Some(s) = set.filter(|s| !s.is_empty()) else {
-        return empty.to_string();
-    };
-    let display_name = |p: &PathBuf| {
-        p.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| p.display().to_string())
-    };
-    if s.len() > 3 {
-        let names: Vec<String> = s.iter().take(3).map(display_name).collect();
-        format!("{} files: {}", s.len(), names.join(", "))
-    } else {
-        s.iter().map(display_name).collect::<Vec<_>>().join("; ")
+fn split_source_display(display: &str) -> (String, String) {
+    match display.rfind(['\\', '/']) {
+        Some(idx) => (display[..=idx].to_owned(), display[idx + 1..].to_owned()),
+        None => (String::new(), display.to_owned()),
     }
 }
 
@@ -820,16 +748,8 @@ pub(crate) fn map_broken_resources_to_ui(
         .enumerate()
         .map(|(idx, r)| {
             let is_dead = r.kind == AssetResourceKind::Unused;
-            let parent_display = if r.all_parents.len() > 1 {
-                let first = r
-                    .parent_file
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy();
-                format!("{first} +{} sources", r.all_parents.len() - 1)
-            } else {
-                r.parent_file.to_string_lossy().into_owned()
-            };
+            let parent_display = to_assets_relative_display(&r.parent_file);
+            let (source_dir, source_name) = split_source_display(&parent_display);
             crate::BrokenResourceItem {
                 id: idx as i32,
                 kind_str: r.kind.label().to_string().into(),
@@ -838,7 +758,8 @@ pub(crate) fn map_broken_resources_to_ui(
                 } else {
                     to_assets_relative_display(&r.expected_path).into()
                 },
-                parent_file: parent_display.into(),
+                source_dir: source_dir.into(),
+                source_name: source_name.into(),
                 sources_count: r.all_parents.len() as i32,
                 is_dead,
             }
@@ -874,5 +795,20 @@ mod tests {
 
         assert!(validate_audit_folder(&outside).is_err());
         assert!(!is_whole_assets_folder(&outside));
+    }
+
+    #[test]
+    fn source_display_is_split_into_dir_and_file() {
+        assert_eq!(
+            split_source_display(r"Assets\RSSLO_Routes\Stuttgart_Ulm\Weather\file.bin"),
+            (
+                r"Assets\RSSLO_Routes\Stuttgart_Ulm\Weather\".to_string(),
+                "file.bin".to_string()
+            )
+        );
+        assert_eq!(
+            split_source_display("file.bin"),
+            (String::new(), "file.bin".to_string())
+        );
     }
 }

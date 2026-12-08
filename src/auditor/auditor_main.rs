@@ -2116,6 +2116,47 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn unused_geometry_and_xsec_are_reported_as_dead() {
+        let dir = tempdir().unwrap();
+        let assets = dir.path().join("Assets");
+        let product = assets.join("Kuju").join("RailSimulator");
+        let scenery = product.join("Scenery");
+        fs::create_dir_all(&scenery).unwrap();
+        fs::write(product.join("root.bin"), b"<cBlueprintLoader />").unwrap();
+        let geo = scenery.join("orphan.GeoPcDx");
+        fs::write(&geo, b"<cHcGeometry />").unwrap();
+        let xsec = scenery.join("orphan.xsec");
+        fs::write(&xsec, b"<cHcCrossSection />").unwrap();
+
+        let (report, graph) = audit_folders_with_progress(
+            std::slice::from_ref(&product),
+            &assets,
+            1,
+            &ApArchiveCache::new(),
+            None,
+        );
+
+        let unused: HashSet<&Path> = report
+            .broken_references
+            .iter()
+            .filter(|r| r.kind == AssetResourceKind::Unused)
+            .map(|r| r.expected_path.as_path())
+            .collect();
+        assert!(
+            unused.contains(geo.as_path()),
+            "unused GeoPcDx was not reported: {:?}",
+            report.broken_references
+        );
+        assert!(
+            unused.contains(xsec.as_path()),
+            "unused XSec was not reported: {:?}",
+            report.broken_references
+        );
+        assert!(graph.dead_files.contains(&path_lower_key(&geo)));
+        assert!(graph.dead_files.contains(&path_lower_key(&xsec)));
+    }
+
+    #[test]
     fn audit_collects_content_cache_for_all_files() {
         let dir = tempdir().unwrap();
         let assets = dir.path().join("Assets");
