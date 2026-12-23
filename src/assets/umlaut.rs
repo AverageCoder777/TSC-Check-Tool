@@ -229,7 +229,7 @@ pub(crate) fn inspect_umlaut_asset(
 }
 
 pub(crate) fn scan_umlaut_assets(
-    inventory: &[ReferencedAsset],
+    inventory: &[&str],
     assets_path: &Path,
     max_concurrent_serz: usize,
 ) -> Result<(Vec<UmlautAsset>, Vec<String>), String> {
@@ -248,7 +248,7 @@ pub(crate) fn scan_umlaut_assets(
     let scan: Vec<_> = pool.install(|| {
         inventory
             .par_iter()
-            .map(|asset| inspect_umlaut_asset(&asset.path, assets_path))
+            .map(|asset| inspect_umlaut_asset(asset, assets_path))
             .collect()
     });
     let mut umlaut_assets = Vec::new();
@@ -799,12 +799,12 @@ pub(crate) fn repair_umlaut_asset_chain(
             let backup = match next_backup_path(original) {
                 Ok(path) => path,
                 Err(error) => {
-                    transaction.rollback();
+                    transaction.rollback()?;
                     return Err(error);
                 }
             };
             if let Err(error) = fs::rename(original, &backup) {
-                transaction.rollback();
+                transaction.rollback()?;
                 return Err(format!(
                     "Failed to create backup {}: {error}.",
                     original.display()
@@ -813,7 +813,7 @@ pub(crate) fn repair_umlaut_asset_chain(
             transaction.record(original.clone(), backup);
         }
         if let Err(error) = install_staged_file(staged) {
-            transaction.rollback();
+            transaction.rollback()?;
             return Err(format!(
                 "Failed to install {}: {error}.",
                 staged.target.display()

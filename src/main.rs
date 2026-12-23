@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
 mod assets;
@@ -79,32 +79,85 @@ pub(crate) fn log_event(ui: &MainWindow, message: &str, level: app::LogLevel) {
     if let Ok(mut app) = app_state().lock() {
         app.status = message.to_owned();
         app.log_event(message.to_owned(), level);
-        let log_lines: Vec<LogLine> = app
-            .check_log
-            .iter()
-            .map(|e| LogLine {
-                text: e.text.clone().into(),
-                color: match e.level {
-                    app::LogLevel::Error => slint::Color::from_rgb_u8(239, 68, 68),
-                    app::LogLevel::Warning => slint::Color::from_rgb_u8(245, 158, 11),
-                    app::LogLevel::Success => slint::Color::from_rgb_u8(34, 197, 94),
-                    _ => slint::Color::from_rgb_u8(204, 204, 204),
-                },
-            })
-            .collect();
+        sync_log(ui, &mut app);
         ui.set_status(message.into());
-        ui.set_log_lines(slint::ModelRc::new(slint::VecModel::from(log_lines)));
-        ui.set_show_log(true);
+        if matches!(level, app::LogLevel::Error) {
+            ui.set_show_log(true);
+        }
+    }
+}
+
+fn sync_log(ui: &MainWindow, app: &mut app::CheckerApp) {
+    use slint::Model;
+    let added = std::mem::take(&mut app.pending_log_adds);
+    let removed = std::mem::take(&mut app.pending_log_removes);
+    if added == 0 && removed == 0 {
+        return;
+    }
+    let line = |e: &app::app_controller::LogEntry| LogLine {
+        text: e.text.as_str().into(),
+        color: match e.level {
+            app::LogLevel::Error => slint::Color::from_rgb_u8(239, 68, 68),
+            app::LogLevel::Warning => slint::Color::from_rgb_u8(245, 158, 11),
+            app::LogLevel::Success => slint::Color::from_rgb_u8(34, 197, 94),
+            _ => slint::Color::from_rgb_u8(204, 204, 204),
+        },
+    };
+    let current = ui.get_log_lines();
+    if let Some(model) = current.as_any().downcast_ref::<slint::VecModel<LogLine>>()
+        && added + removed <= 32
+        && removed <= model.row_count()
+    {
+        if added == 1 && removed == 1 {
+            model.set_row_data(0, line(&app.check_log[0]));
+        } else {
+            for _ in 0..removed {
+                model.remove(0);
+            }
+            for entry in app.check_log.iter().take(added).rev() {
+                model.insert(0, line(entry));
+            }
+        }
+        while model.row_count() > app.check_log.len() {
+            model.remove(model.row_count() - 1);
+        }
+    } else {
+        let rows = app.check_log.iter().map(line).collect::<Vec<_>>();
+        ui.set_log_lines(slint::ModelRc::new(slint::VecModel::from(rows)));
     }
 }
 
 fn sync_ui(ui: &MainWindow) {
     if let Ok(mut app) = app_state().lock() {
         app.receive_background_results();
-        let icons_updated = routes::drain_loaded_icons();
+        if app.result.is_none() {
+            AP_PICKER_CONTROLLER.with(|cell| {
+                if let Some(c) = cell.borrow().as_ref()
+                    && c.window.window().is_visible()
+                {
+                    let _ = c.window.hide();
+                }
+            });
+            MISSING_ASSETS_CONTROLLER.with(|cell| {
+                if let Some(c) = cell.borrow().as_ref()
+                    && c.window.window().is_visible()
+                {
+                    let _ = c.window.hide();
+                }
+            });
+            ROUTE_PROPERTIES_WARNING_WINDOW.with(|cell| {
+                if let Some(w) = cell.borrow().as_ref()
+                    && w.window().is_visible()
+                {
+                    let _ = w.hide();
+                }
+            });
+        }
         if !app.is_checking()
-            && app.result.is_some()
-            && app.missing_assets_popup.is_some()
+            && app
+                .result
+                .as_ref()
+                .is_some_and(|r| !r.missing_assets.is_empty())
             && !app.missing_assets_shown
         {
             MISSING_ASSETS_CONTROLLER.with(|cell| {
@@ -139,6 +192,21 @@ fn sync_ui(ui: &MainWindow) {
                         .collect();
                     window.set_warnings(slint::ModelRc::new(slint::VecModel::from(warnings)));
                     let weak = window.as_weak();
+                    let copy = window.as_weak();
+                    window.on_copy_warnings(move || {
+                        use slint::Model;
+                        if let Some(w) = copy.upgrade()
+                            && let Ok(mut clipboard) = arboard::Clipboard::new()
+                        {
+                            let text = w
+                                .get_warnings()
+                                .iter()
+                                .map(|line| line.to_string())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            let _ = clipboard.set_text(text);
+                        }
+                    });
                     window.on_close_warning(move || {
                         if let Some(w) = weak.upgrade() {
                             let _ = w.hide();
@@ -154,21 +222,11 @@ fn sync_ui(ui: &MainWindow) {
         let search_changed = app.synced_search_query != q;
         app.search_query = q.clone();
         let routes_dirty = search_changed
-            || icons_updated
             || app.synced_routes_revision != app.routes_revision
             || app.synced_ignored_count != app.ignored_route_ids.len()
             || app.synced_incomplete_count != app.incomplete_folders.len()
             || app.synced_thumbnails != app.route_thumbnails_enabled;
         if routes_dirty {
-            if app.route_thumbnails_enabled {
-                for route in &app.routes {
-                    if let Some(path) = &route.icon_path
-                        && routes::try_get_route_icon(path).is_none()
-                    {
-                        routes::request_route_icon_load(path);
-                    }
-                }
-            }
             let query = q.trim().to_lowercase();
             let filtered_routes: Vec<&common::domain::Route> = app
                 .routes
@@ -183,31 +241,11 @@ fn sync_ui(ui: &MainWindow) {
                 })
                 .map(|i| i as i32)
                 .unwrap_or(-1);
-            let items: Vec<RouteItem> = filtered_routes
-                .iter()
-                .map(|r| {
-                    let icon = if app.route_thumbnails_enabled {
-                        r.icon_path
-                            .as_ref()
-                            .and_then(|p| routes::try_get_route_icon(p))
-                            .unwrap_or_default()
-                    } else {
-                        slint::Image::default()
-                    };
-                    RouteItem {
-                        name: r.name.clone().into(),
-                        icon_source: icon,
-                    }
-                })
-                .collect();
-            ui.set_route_items(slint::ModelRc::new(slint::VecModel::from(items)));
+            ui.set_route_items(routes::route_model(
+                &filtered_routes,
+                app.route_thumbnails_enabled,
+            ));
             ui.set_selected_route(filtered_selected_idx);
-            let ignored: Vec<slint::SharedString> = app
-                .ignored_route_ids
-                .iter()
-                .map(|id| id.clone().into())
-                .collect();
-            ui.set_ignored_routes(slint::ModelRc::new(slint::VecModel::from(ignored)));
             let incomplete: Vec<slint::SharedString> = app
                 .incomplete_folders
                 .iter()
@@ -228,25 +266,13 @@ fn sync_ui(ui: &MainWindow) {
             ui.set_selected_route_id("".into());
         }
         ui.set_status(app.status.clone().into());
-        let log_lines: Vec<LogLine> = app
-            .check_log
-            .iter()
-            .map(|e| LogLine {
-                text: e.text.clone().into(),
-                color: match e.level {
-                    app::app_controller::LogLevel::Error => slint::Color::from_rgb_u8(239, 68, 68),
-                    app::app_controller::LogLevel::Warning => {
-                        slint::Color::from_rgb_u8(245, 158, 11)
-                    }
-                    app::app_controller::LogLevel::Success => {
-                        slint::Color::from_rgb_u8(34, 197, 94)
-                    }
-                    _ => slint::Color::from_rgb_u8(204, 204, 204),
-                },
-            })
-            .collect();
-        ui.set_log_lines(slint::ModelRc::new(slint::VecModel::from(log_lines)));
+        sync_log(ui, &mut app);
         ui.set_has_result(app.result.is_some());
+        ui.set_inventory_count(
+            app.result
+                .as_ref()
+                .map_or(0, |r| r.asset_inventory.len() as i32),
+        );
         ui.set_editor_duplicates_count(app.editor_duplicates_count as i32);
         if app.editor_duplicates_dirty {
             EDITOR_DUPLICATES_CONTROLLER.with(|cell| {
@@ -267,11 +293,8 @@ fn sync_ui(ui: &MainWindow) {
                 .map(|r| r.missing_assets.len() as i32)
                 .unwrap_or(0),
         );
-        ui.set_is_checking(app.is_checking());
+        ui.set_is_checking(app.is_checking() || app.asset_replacement.is_some());
         ui.set_show_incomplete_warning(app.show_incomplete_warning);
-        if app.is_checking() {
-            ui.set_show_log(true);
-        }
         ui.set_route_thumbnails_enabled(app.route_thumbnails_enabled);
     }
     INVENTORY_CONTROLLER.with(|cell| {
@@ -281,6 +304,25 @@ fn sync_ui(ui: &MainWindow) {
     });
 }
 
+// Fluent exposes its accent as read-only. Keep the Slint 1.19 context
+// access here so standard controls use the same hue as our custom rows.
+fn apply_accent<W: slint::ComponentHandle>(window: &W)
+where
+    for<'a> Theme<'a>: slint::Global<'a, W>,
+{
+    let theme = window.global::<Theme>();
+    let accent = theme.get_accent();
+    let restore = move || {
+        if let Ok(context) = slint::private_unstable_api::ensure_context()
+            && context.accent_color() != accent
+        {
+            context.set_accent_color(accent);
+        }
+    };
+    restore();
+    theme.on_restore_accent(restore);
+}
+
 fn open_texture_viewer(path: &Path) {
     if !path.is_file() {
         return;
@@ -288,6 +330,7 @@ fn open_texture_viewer(path: &Path) {
     let controller = texture::texture_controller::TextureController::new(Arc::new(Mutex::new(
         AuditorState::default(),
     )));
+    apply_accent(&controller.window);
     controller.bind_buttons();
     if let Err(error) = controller.load_file_sync(path) {
         common::external_editor::show_native_error("Error", &error);
@@ -391,8 +434,8 @@ macro_rules! ngettext {
 }
 
 pub(crate) struct AuditorState {
-    all_items: Vec<auditor::BrokenResourceRef>,
-    display_items: Vec<auditor::BrokenResourceRef>,
+    all_items: Arc<Vec<auditor::BrokenResourceRef>>,
+    display_items: Vec<usize>,
     sort_col: usize,
     sort_asc: bool,
     dependency_graph: auditor::DependencyGraph,
@@ -400,10 +443,16 @@ pub(crate) struct AuditorState {
     is_scan_completed: bool,
 }
 
+impl AuditorState {
+    fn displayed(&self, row: usize) -> Option<&auditor::BrokenResourceRef> {
+        self.all_items.get(*self.display_items.get(row)?)
+    }
+}
+
 impl Default for AuditorState {
     fn default() -> Self {
         Self {
-            all_items: Vec::new(),
+            all_items: Arc::default(),
             display_items: Vec::new(),
             sort_col: 2,
             sort_asc: true,
@@ -415,6 +464,8 @@ impl Default for AuditorState {
 }
 
 fn main() {
+    #[cfg(windows)]
+    common::windows::attach_parent_console();
     handle_cli_args();
     let (log_tx, log_rx) = mpsc::channel::<app::LogEntry>();
     let log_path = app::settings::log_file();
@@ -442,13 +493,14 @@ fn main() {
     routes::init();
 
     let mut app = app::CheckerApp::default();
+    app::settings::apply_saved_language(&app.language);
     app.log_tx = Some(log_tx);
     let app = Arc::new(Mutex::new(app));
     let _ = APP.set(app.clone());
     let app_for_controllers = app.clone();
 
-    app::settings::apply_saved_language(&app::settings::load_language());
     let ui = MainWindow::new().unwrap();
+    apply_accent(&ui);
     let _ = UI_WEAK.set(ui.as_weak());
     let ui_handle = ui.as_weak();
     if let Ok(mut app) = app.lock() {
@@ -488,20 +540,21 @@ fn main() {
             ui.set_selected_route(idx);
         }
         if let Ok(mut app) = app.lock() {
-            app.editor_duplicates = None;
-            app.editor_duplicates_count = 0;
-            app.editor_duplicates_route = None;
             let q = app.search_query.trim().to_lowercase();
-            let filtered: Vec<&common::domain::Route> = app
-                .routes
-                .iter()
-                .filter(|r| q.is_empty() || r.name.to_lowercase().contains(&q))
-                .collect();
-            if idx >= 0 && ((idx as usize) < filtered.len()) {
-                let target_path = &filtered[idx as usize].path;
-                app.selected_route = app.routes.iter().position(|r| &r.path == target_path);
-            } else {
-                app.selected_route = None;
+            let next = usize::try_from(idx).ok().and_then(|i| {
+                app.routes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| q.is_empty() || r.name.to_lowercase().contains(&q))
+                    .nth(i)
+                    .map(|(index, _)| index)
+            });
+            if app.selected_route != next {
+                app.invalidate_route_result();
+                app.editor_duplicates = None;
+                app.editor_duplicates_count = 0;
+                app.editor_duplicates_route = None;
+                app.selected_route = next;
             }
             app.refresh_scenarios();
             schedule_ui_sync();
@@ -537,12 +590,8 @@ fn main() {
         }
     });
 
-    let ui_handle_start_check = ui_handle.clone();
     let app = app_for_controllers.clone();
     ui.on_start_check(move || {
-        if let Some(ui) = ui_handle_start_check.upgrade() {
-            ui.set_show_log(true);
-        }
         if let Ok(mut app) = app.lock() {
             app.start_check();
         }
@@ -555,6 +604,9 @@ fn main() {
             && let Ok(mut app) = app.lock()
         {
             app.check_log.clear();
+            app.has_ephemeral_progress = false;
+            app.pending_log_adds = 0;
+            app.pending_log_removes = 0;
             ui.set_log_lines(slint::ModelRc::new(slint::VecModel::from(
                 Vec::<LogLine>::new(),
             )));
@@ -603,6 +655,12 @@ fn main() {
     });
 
     let app = app_for_controllers.clone();
+    ui.on_show_missing(|| {
+        if let Ok(mut app) = app_state().lock() {
+            app.missing_assets_shown = false;
+            schedule_ui_sync();
+        }
+    });
     ui.on_show_inventory(move || {
         if let Ok(mut app) = app.lock() {
             app.open_asset_inventory();
@@ -611,14 +669,7 @@ fn main() {
                     inv.set_show_missing_only(false);
                     inv.set_selected_asset(-1);
                     inv.set_search_query(state.search.clone().as_str().into());
-                    let (rows, safe, delete_flags, filtered_indices) =
-                        assets::inventory_ui::build_inventory_rows(&state, false);
-                    inv.set_inventory_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
-                    inv.set_inventory_is_safe(slint::ModelRc::new(slint::VecModel::from(safe)));
-                    inv.set_inventory_can_delete(slint::ModelRc::new(slint::VecModel::from(
-                        delete_flags,
-                    )));
-                    state.filtered_indices = filtered_indices;
+                    InventoryController::update_inventory_view(&inv, &mut state);
                 }
                 let _ = inv.show();
             }
@@ -718,3 +769,7 @@ pub(crate) use routes::*;
 #[cfg(test)]
 #[path = "tests/main.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/ui.rs"]
+mod ui_tests;

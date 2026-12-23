@@ -7,6 +7,13 @@ use super::{SerzNode, SerzPreamble, SerzTokenKey};
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
+pub(crate) enum FieldEvent {
+    Field(String),
+    Start(String),
+    Value(String, String),
+    End,
+}
+
 pub struct SerzReader<'a> {
     pub(super) cursor: Cursor<&'a [u8]>,
     pub(super) data_len: usize,
@@ -21,7 +28,7 @@ impl<'a> SerzReader<'a> {
         Self {
             cursor: Cursor::new(data),
             data_len: data.len(),
-            string_pool: Vec::with_capacity(8192),
+            string_pool: Vec::new(),
             token_table: std::array::from_fn(|_| None),
             next_token_slot: 0,
             preamble: None,
@@ -79,30 +86,33 @@ impl<'a> SerzReader<'a> {
         let marker = self.read_u16()?;
         if marker == 0xFFFF {
             let char_count = self.read_u32()? as usize;
-            let mut raw = Vec::with_capacity(char_count);
-
-            for _ in 0..char_count {
-                let b0 = self.read_u8()?;
-                raw.push(b0);
-                let extra = if b0 & 0x80 == 0 {
-                    0
-                } else if b0 & 0xE0 == 0xC0 {
-                    1
-                } else if b0 & 0xF0 == 0xE0 {
-                    2
-                } else if b0 & 0xF8 == 0xF0 {
-                    3
-                } else {
-                    0
-                };
-                for _ in 0..extra {
-                    raw.push(self.read_u8()?);
+            let start = self.cursor.position() as usize;
+            let rest = &self.cursor.get_ref()[start..];
+            let mut end = char_count;
+            if end > rest.len() {
+                return Err(format!("Truncated SERZ string at 0x{start:X}"));
+            }
+            // Length counts Unicode scalars, not bytes. ASCII needs no temporary buffer.
+            if !rest[..end].is_ascii() {
+                end = 0;
+                for _ in 0..char_count {
+                    end += match rest.get(end) {
+                        Some(0..=127) => 1,
+                        Some(194..=223) => 2,
+                        Some(224..=239) => 3,
+                        Some(240..=244) => 4,
+                        _ => return Err(format!("Invalid UTF-8 at 0x{:X}", start + end)),
+                    };
                 }
             }
-
-            let s = String::from_utf8(raw)
-                .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-            self.string_pool.push(s.clone());
+            let raw = rest.get(..end).ok_or("Truncated UTF-8 string")?;
+            let s = std::str::from_utf8(raw)
+                .map_err(|e| format!("SERZ string at 0x{start:X}: {e}"))?
+                .to_owned();
+            self.cursor.set_position((start + end) as u64);
+            if self.string_pool.len() < u16::MAX as usize {
+                self.string_pool.push(s.clone());
+            }
             Ok(s)
         } else {
             let id = marker as usize;
@@ -125,21 +135,24 @@ impl<'a> SerzReader<'a> {
         out
     }
 
-    fn format_f32(val: f32) -> (String, String) {
-        let alt = Self::encode_le_hex(&(val as f64).to_le_bytes());
-
+    pub(super) fn display_f32(val: f32) -> String {
         if val == 0.0 {
-            return ("0".to_string(), alt);
+            return "0".to_string();
+        }
+        // Whole numbers below the scientific-notation threshold are common in transforms.
+        // Trimming trailing zeroes from an integer like 100000 would turn it into 1.
+        if val.abs() < 1_000_000.0 && val.fract() == 0.0 {
+            return (val as i32).to_string();
         }
         if val.is_nan() {
-            return ("NaN".to_string(), alt);
+            return "NaN".to_string();
         }
         if val.is_infinite() {
-            return (if val > 0.0 { "INF" } else { "-INF" }.to_string(), alt);
+            return if val > 0.0 { "INF" } else { "-INF" }.to_string();
         }
 
         let exp = val.abs().log10().floor() as i32;
-        let text = if !(-4..6).contains(&exp) {
+        if !(-4..6).contains(&exp) {
             let s = format!("{val:.5e}");
             if let Some((mantissa, exp_part)) = s.split_once('e') {
                 let m_trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
@@ -154,11 +167,12 @@ impl<'a> SerzReader<'a> {
             }
         } else {
             let dec_places = (6 - (exp + 1)).max(0) as usize;
-            let s = format!("{val:.dec_places$}");
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        };
-
-        (text, alt)
+            let mut s = format!("{val:.dec_places$}");
+            if dec_places > 0 {
+                s.truncate(s.trim_end_matches('0').trim_end_matches('.').len());
+            }
+            s
+        }
     }
 
     pub(super) fn read_property_value(
@@ -178,8 +192,9 @@ impl<'a> SerzReader<'a> {
             "sUInt8" => Ok((self.read_u8()?.to_string(), None)),
             "sInt8" => Ok(((self.read_u8()? as i8).to_string(), None)),
             "sFloat32" => {
-                let (text, alt) = Self::format_f32(self.read_f32()?);
-                Ok((text, Some(alt)))
+                let val = self.read_f32()?;
+                let alt = Self::encode_le_hex(&(val as f64).to_le_bytes());
+                Ok((Self::display_f32(val), Some(alt)))
             }
             "sFloat64" => {
                 let val = self.read_f64()?;
@@ -233,14 +248,17 @@ impl<'a> SerzReader<'a> {
         }
     }
 
-    pub fn parse(&mut self) -> Result<SerzNode, String> {
+    pub(super) fn read_root(&mut self) -> Result<SerzTokenKey, String> {
         let mut magic = [0u8; 4];
         self.read_exact_buf(&mut magic)?;
         if &magic != b"SERZ" {
             return Err(format!("Incorrect signature: {magic:?}"));
         }
 
-        let _version = self.read_u32()?;
+        let version = self.read_u32()?;
+        if version != 0x10000 {
+            return Err(format!("Unsupported SERZ version {version:#x}"));
+        }
 
         let root_token = loop {
             let token = self.next_token()?;
@@ -249,6 +267,9 @@ impl<'a> SerzReader<'a> {
                 0x43 => {
                     let flag = self.read_u8()?;
                     let val = self.read_u32()?;
+                    if self.preamble.is_some() {
+                        return Err("Duplicate SERZ preamble".into());
+                    }
                     self.preamble = Some(SerzPreamble { flag, val });
                 }
                 other => {
@@ -257,70 +278,133 @@ impl<'a> SerzReader<'a> {
             }
         };
 
-        self.parse_element_body(root_token.name)
+        Ok(root_token)
     }
 
-    fn parse_element_body(&mut self, name: String) -> Result<SerzNode, String> {
+    fn advance(&mut self, n: usize) -> Result<(), String> {
+        let end = self
+            .cursor
+            .position()
+            .checked_add(n as u64)
+            .filter(|&v| v <= self.data_len as u64)
+            .ok_or("Truncated SERZ payload")?;
+        self.cursor.set_position(end);
+        Ok(())
+    }
+
+    /// Consume tokens directly. String arrays must still populate the shared pool.
+    pub(crate) fn visit_fields(&mut self, mut emit: impl FnMut(FieldEvent)) -> Result<(), String> {
+        use FieldEvent::*;
+        let root = self.read_root()?;
+        let mut stack = vec![root.name.clone()];
+        self.advance(8)?;
+        emit(Start(root.name));
+        while !stack.is_empty() {
+            let offset = self.cursor.position();
+            if offset as usize == self.data_len {
+                return Err(format!(
+                    "Missing SERZ end: </{}> at 0x{offset:X}",
+                    stack.last().unwrap()
+                ));
+            }
+            let t = self.next_token()?;
+            match t.opcode {
+                0x50 => {
+                    if stack.len() >= 128 {
+                        return Err("SERZ nesting limit exceeded".into());
+                    }
+                    self.advance(8)?;
+                    stack.push(t.name.clone());
+                    emit(Start(t.name));
+                }
+                0x70 => {
+                    let expected = stack.pop().unwrap();
+                    if expected != t.name {
+                        if expected.contains("Blueprint") || t.name.contains("Blueprint") {
+                            return Err(format!(
+                                "Blueprint conflict: <{expected}> / </{}> (0x{offset:X})",
+                                t.name
+                            ));
+                        }
+                        return Err(format!("0x{offset:X}  </{}> → </{expected}>", t.name));
+                    }
+                    emit(End);
+                }
+                0x56 | 0x41 => {
+                    let array = t.opcode == 0x41;
+                    let count = if array { self.read_u8()? as usize } else { 1 };
+                    let width = match t.type_name.as_str() {
+                        "bool" | "sUInt8" | "sInt8" => 1,
+                        "sUInt16" | "sInt16" => 2,
+                        "sFloat32" | "sUInt32" | "sInt32" => 4,
+                        "sFloat64" | "sUInt64" | "sInt64" => 8,
+                        _ => 0,
+                    };
+                    if width == 0 {
+                        if array {
+                            for _ in 0..count {
+                                self.read_serz_string()?;
+                            }
+                        } else {
+                            emit(Value(t.name, self.read_serz_string()?));
+                        }
+                    } else if !array && t.name.to_ascii_lowercase().contains("wang") {
+                        emit(Value(t.name, self.read_property_value(&t.type_name)?.0));
+                    } else {
+                        self.advance(count * width)?;
+                        if stack.len() <= 3 {
+                            emit(Field(t.name));
+                        }
+                    }
+                }
+                0x42 => {
+                    let len = self.read_u32()? as usize;
+                    self.advance(len)?;
+                }
+                0x52 => self.advance(4)?,
+                0x43 => self.advance(5)?,
+                0x4e => (),
+                other => return Err(format!("Unsupported opcode: 0x{other:02X}")),
+            }
+        }
+        if self.cursor.position() as usize != self.data_len {
+            return Err("Trailing SERZ data".into());
+        }
+        Ok(())
+    }
+
+    pub fn parse(&mut self) -> Result<SerzNode, String> {
+        let root_token = self.read_root()?;
+        let root = self.parse_element_body(root_token.name, 0)?;
+        if self.cursor.position() as usize != self.data_len {
+            return Err(format!(
+                "Trailing SERZ data at 0x{:X}",
+                self.cursor.position()
+            ));
+        }
+        Ok(root)
+    }
+
+    fn parse_element_body(&mut self, name: String, depth: usize) -> Result<SerzNode, String> {
+        if depth >= 128 {
+            return Err("SERZ nesting limit exceeded".into());
+        }
         let id = self.read_u32()?;
         let version = self.read_u32()?;
         let mut children = Vec::new();
 
-        while (self.cursor.position() as usize) < self.data_len {
+        loop {
             let token = self.next_token()?;
             match token.opcode {
-                0x50 => children.push(self.parse_element_body(token.name)?),
-                0x56 => {
-                    let (value, alt_encoding) = self.read_property_value(&token.type_name)?;
-                    children.push(SerzNode::Property {
-                        name: token.name,
-                        type_name: token.type_name,
-                        value,
-                        alt_encoding,
-                    });
-                }
-                0x41 => {
-                    let count = self.read_u8()? as usize;
-                    let mut values = Vec::with_capacity(count);
-                    for _ in 0..count {
-                        if token.type_name == "sFloat32" {
-                            values.push(format!("{:.7}", self.read_f32()?));
-                        } else {
-                            let (v, _) = self.read_property_value(&token.type_name)?;
-                            values.push(v);
-                        }
-                    }
-                    children.push(SerzNode::Array {
-                        name: token.name,
-                        type_name: token.type_name,
-                        values,
-                    });
-                }
-                0x52 => {
-                    let target_id = self.read_u32()?;
-                    children.push(SerzNode::Reference {
-                        name: token.name,
-                        target_id,
-                    });
-                }
-                0x42 => {
-                    let len = self.read_u32()? as usize;
-                    let mut data = vec![0u8; len];
-                    self.read_exact_buf(&mut data)?;
-                    children.push(SerzNode::Blob { data });
-                }
-                0x4E => children.push(SerzNode::Nil),
-                0x43 => {
-                    let flag = self.read_u8()?;
-                    let val = self.read_u32()?;
-                    children.push(SerzNode::Directive { flag, val });
-                }
-                0x70 => break,
-                other => {
+                0x50 => children.push(self.parse_element_body(token.name, depth + 1)?),
+                0x70 if token.name == name => break,
+                0x70 => {
                     return Err(format!(
-                        "Unsupported opcode: 0x{other:02X} на 0x{:X}",
-                        self.cursor.position()
+                        "Mismatched SERZ closing tag {:?}, expected {name:?}",
+                        token.name
                     ));
                 }
+                _ => children.push(self.read_leaf(token)?),
             }
         }
 
@@ -332,11 +416,134 @@ impl<'a> SerzReader<'a> {
         })
     }
 
+    pub(super) fn read_leaf(&mut self, token: SerzTokenKey) -> Result<SerzNode, String> {
+        match token.opcode {
+            0x56 => {
+                let (value, alt_encoding) = self.read_property_value(&token.type_name)?;
+                Ok(SerzNode::Property {
+                    name: token.name,
+                    type_name: token.type_name,
+                    value,
+                    alt_encoding,
+                })
+            }
+            0x41 => {
+                let count = self.read_u8()? as usize;
+                let mut values = Vec::with_capacity(count);
+                for _ in 0..count {
+                    if token.type_name == "sFloat32" {
+                        values.push(self.read_f32()?.to_string());
+                    } else {
+                        let (v, _) = self.read_property_value(&token.type_name)?;
+                        values.push(v);
+                    }
+                }
+                Ok(SerzNode::Array {
+                    name: token.name,
+                    type_name: token.type_name,
+                    values,
+                })
+            }
+            0x52 => {
+                let target_id = self.read_u32()?;
+                Ok(SerzNode::Reference {
+                    name: token.name,
+                    target_id,
+                })
+            }
+            0x42 => {
+                let len = self.read_u32()? as usize;
+                let start = self.cursor.position() as usize;
+                let data = self.cursor.get_ref()[start..]
+                    .get(..len)
+                    .ok_or("Truncated SERZ blob")?
+                    .to_vec();
+                self.cursor.set_position((start + len) as u64);
+                Ok(SerzNode::Blob { data })
+            }
+            0x4E => Ok(SerzNode::Nil),
+            0x43 => {
+                let flag = self.read_u8()?;
+                let val = self.read_u32()?;
+                Ok(SerzNode::Directive { flag, val })
+            }
+            other => Err(format!(
+                "Unsupported opcode: 0x{other:02X} на 0x{:X}",
+                self.cursor.position()
+            )),
+        }
+    }
+
+    // Render tokens independently. A bad closing tag must not discard later siblings.
+    pub(super) fn recovery_body(&mut self, out: &mut String) -> Result<(), String> {
+        let mut offset = self.cursor.position();
+        let mut token = self.read_root()?;
+        let mut stack = Vec::new();
+        loop {
+            let depth = stack.len();
+            match token.opcode {
+                0x50 => {
+                    if depth >= 128 {
+                        return Err("SERZ nesting limit exceeded".into());
+                    }
+                    let id = self.read_u32()?;
+                    // Counts in a broken tree may be stale. Recompute from the edited XML.
+                    let _child_count = self.read_u32()?;
+                    write_start(&token.name, id, 0, depth, depth == 0, false, out);
+                    out.push_str(">\n");
+                    stack.push(token.name);
+                }
+                0x70 => {
+                    if stack.last() == Some(&token.name) {
+                        stack.pop();
+                    } else {
+                        let _ =
+                            writeln!(out, "<!-- SERZ: unexpected closing tag at 0x{offset:X} -->");
+                        if let Some(i) = stack.iter().rposition(|n| n == &token.name) {
+                            stack.truncate(i);
+                        }
+                    }
+                    push_indent(out, stack.len());
+                    out.push_str("</");
+                    push_xml_tag(out, &token.name);
+                    out.push_str(">\n");
+                }
+                _ => write_xml(&self.read_leaf(token)?, depth, false, true, out),
+            }
+            if self.cursor.position() as usize == self.data_len {
+                break;
+            }
+            offset = self.cursor.position();
+            token = self.next_token()?;
+        }
+        if !stack.is_empty() {
+            out.push_str("<!-- SERZ: missing closing tags at EOF -->\n");
+        }
+        Ok(())
+    }
+
     pub fn to_xml(node: &SerzNode, indent: usize, is_root: bool) -> String {
         let mut out = String::with_capacity(4096);
         write_xml(node, indent, is_root, false, &mut out);
         out
     }
+}
+
+fn push_text(out: &mut String, text: &str) {
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        let entity = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'\r' => "&#13;",
+            _ => continue,
+        };
+        out.push_str(&text[start..i]);
+        out.push_str(entity);
+        start = i + 1;
+    }
+    out.push_str(&text[start..]);
 }
 
 fn push_indent(out: &mut String, indent: usize) {
@@ -360,6 +567,29 @@ fn push_xml_tag(out: &mut String, name: &str) {
     }
 }
 
+fn write_start(
+    name: &str,
+    id: u32,
+    version: u32,
+    indent: usize,
+    is_root: bool,
+    include_serz_ver: bool,
+    out: &mut String,
+) {
+    push_indent(out, indent);
+    out.push('<');
+    push_xml_tag(out, name);
+    if is_root {
+        out.push_str(" xmlns:d=\"http://www.kuju.com/TnT/2003/Delta\" d:version=\"1.0\"");
+    }
+    if id > 0 {
+        let _ = write!(out, " d:id=\"{id}\"");
+    }
+    if include_serz_ver && version > 0 {
+        let _ = write!(out, " d:serz_ver=\"{version}\"");
+    }
+}
+
 pub(super) fn write_xml(
     node: &SerzNode,
     indent: usize,
@@ -374,18 +604,7 @@ pub(super) fn write_xml(
             version,
             children,
         } => {
-            push_indent(out, indent);
-            out.push('<');
-            push_xml_tag(out, name);
-            if is_root {
-                out.push_str(" xmlns:d=\"http://www.kuju.com/TnT/2003/Delta\" d:version=\"1.0\"");
-            }
-            if *id > 0 {
-                let _ = write!(out, " d:id=\"{id}\"");
-            }
-            if include_serz_ver && *version > 0 {
-                let _ = write!(out, " d:serz_ver=\"{version}\"");
-            }
+            write_start(name, *id, *version, indent, is_root, include_serz_ver, out);
             if !is_root && children.is_empty() {
                 out.push_str("/>\n");
                 return;
@@ -413,7 +632,7 @@ pub(super) fn write_xml(
                 let _ = write!(out, " d:alt_encoding=\"{alt}\" d:precision=\"string\"");
             }
             out.push('>');
-            out.push_str(value);
+            push_text(out, value);
             out.push_str("</");
             push_xml_tag(out, name);
             out.push_str(">\n");
@@ -439,7 +658,7 @@ pub(super) fn write_xml(
                 if i > 0 {
                     out.push(' ');
                 }
-                out.push_str(val);
+                push_text(out, val);
             }
             out.push_str("</");
             push_xml_tag(out, name);

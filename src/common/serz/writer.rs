@@ -13,11 +13,20 @@ pub struct SerzWriter<W: Write> {
     token_map: HashMap<SerzTokenKey, u8>,
     next_token_slot: usize,
     pub(super) force_colon_sep: bool,
+    preserve_names: bool,
 }
 
 pub fn encode_to_vec(root: &SerzNode, preamble: Option<&SerzPreamble>) -> Result<Vec<u8>, String> {
+    encode(root, preamble, false)
+}
+pub(super) fn encode(
+    root: &SerzNode,
+    preamble: Option<&SerzPreamble>,
+    preserve_names: bool,
+) -> Result<Vec<u8>, String> {
     let mut buffer = Vec::with_capacity(64 * 1024);
     let mut writer = SerzWriter::new(&mut buffer);
+    writer.preserve_names = preserve_names;
     writer.write_node(root, true, preamble)?;
     Ok(buffer)
 }
@@ -81,7 +90,8 @@ impl<W: Write> SerzWriter<W> {
             token_slots: std::array::from_fn(|_| None),
             token_map: HashMap::with_capacity(256),
             next_token_slot: 0,
-            force_colon_sep: false,
+            force_colon_sep: true,
+            preserve_names: false,
         }
     }
 
@@ -118,9 +128,11 @@ impl<W: Write> SerzWriter<W> {
         type_name: &str,
         keep_e_name: bool,
     ) -> Result<(), String> {
-        let canonical_name = if name == "e" && !keep_e_name {
+        let canonical_name = if self.preserve_names {
+            name.to_string()
+        } else if name == "e" && !keep_e_name {
             String::new()
-        } else if name.contains('-') {
+        } else if self.force_colon_sep && name.contains('-') {
             name.replace('-', "::")
         } else {
             name.to_string()
@@ -185,7 +197,7 @@ impl<W: Write> SerzWriter<W> {
                     "0" | "false" => 0,
                     _ => {
                         return Err(crate::gettext!(
-                            "Invalid bool value: '{}' (expected 0, 1, ture or false)",
+                            "Invalid bool value: '{}' (expected 0, 1, true or false)",
                             value
                         ));
                     }
@@ -234,14 +246,13 @@ impl<W: Write> SerzWriter<W> {
                     alt_f.ok_or_else(|| "empty sFloat32 value".to_string())?
                 } else {
                     let parsed = value.parse::<f32>().map_err(|e| format!("{e}: {value}"))?;
+                    // SERZ displays six significant digits. Only reuse the hidden precision
+                    // for the original display value. An epsilon swallows small user edits.
                     match alt_f {
                         Some(alt)
-                            if parsed == alt
+                            if parsed.to_bits() == alt.to_bits()
                                 || (parsed.is_nan() && alt.is_nan())
-                                || (alt != 0.0
-                                    && parsed.is_finite()
-                                    && alt.is_finite()
-                                    && (parsed - alt).abs() <= alt.abs() * 1e-5) =>
+                                || value == SerzReader::display_f32(alt) =>
                         {
                             alt
                         }
@@ -261,13 +272,7 @@ impl<W: Write> SerzWriter<W> {
                     match alt_bytes {
                         Some(raw) => {
                             let alt = f64::from_le_bytes(raw);
-                            if parsed == alt
-                                || (parsed.is_nan() && alt.is_nan())
-                                || (alt != 0.0
-                                    && parsed.is_finite()
-                                    && alt.is_finite()
-                                    && (parsed - alt).abs() <= alt.abs() * 1e-5)
-                            {
+                            if parsed.is_nan() && alt.is_nan() {
                                 raw
                             } else {
                                 parsed.to_le_bytes()
@@ -347,7 +352,7 @@ impl<W: Write> SerzWriter<W> {
                     self.write_node_inner(child, false, None, child_keep_e)?;
                 }
 
-                self.write_token(0x70, name, "", false)?;
+                self.write_token(0x70, name, "", keep_e_name)?;
             }
             SerzNode::Property {
                 name,
@@ -417,28 +422,33 @@ pub fn patch_tgpcdx_blobs(
     reader.read_exact_buf(&mut magic)?;
     let _ver = reader.read_u32()?;
 
-    loop {
+    let root_name = loop {
         let tok = reader.next_token()?;
         match tok.opcode {
-            0x50 => break,
+            0x50 => break tok.name,
             0x43 => {
                 let _flag = reader.read_u8()?;
                 let _val = reader.read_u32()?;
             }
             other => return Err(format!("Unexpected opcode before root: 0x{other:02X}")),
         }
-    }
+    };
 
     fn scan_element(
         reader: &mut SerzReader<'_>,
         spans: &mut Vec<(usize, usize)>,
+        name: String,
+        depth: usize,
     ) -> Result<(), String> {
+        if depth >= 128 {
+            return Err("SERZ nesting limit exceeded".into());
+        }
         let _id = reader.read_u32()?;
         let _ver = reader.read_u32()?;
-        while (reader.cursor.position() as usize) < reader.data_len {
+        loop {
             let tok = reader.next_token()?;
             match tok.opcode {
-                0x50 => scan_element(reader, spans)?,
+                0x50 => scan_element(reader, spans, tok.name, depth + 1)?,
                 0x56 => {
                     let _ = reader.read_property_value(&tok.type_name)?;
                 }
@@ -473,14 +483,17 @@ pub fn patch_tgpcdx_blobs(
                     let _ = reader.read_u8()?;
                     let _ = reader.read_u32()?;
                 }
-                0x70 => break,
+                0x70 if tok.name == name => break,
                 other => return Err(format!("Unsupported opcode: 0x{other:02X}")),
             }
         }
         Ok(())
     }
 
-    scan_element(&mut reader, &mut blob_spans)?;
+    scan_element(&mut reader, &mut blob_spans, root_name, 0)?;
+    if reader.cursor.position() as usize != reader.data_len {
+        return Err("Trailing SERZ data".into());
+    }
 
     if blob_spans.len() != new_mips.len() {
         return Err(format!(

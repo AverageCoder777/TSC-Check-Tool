@@ -7,7 +7,8 @@ use crate::SettingsWindow;
 use crate::app::app_controller::{CheckerApp, LogLevel};
 use crate::app::settings::*;
 
-const SUPPORTED_LANGUAGES: [&str; 3] = ["ru", "en", "de"];
+const SUPPORTED_LANGUAGES: [(&str, &str); 3] =
+    [("ru", "Русский"), ("en", "English"), ("de", "Deutsch")];
 const SERZ_PRESETS: [usize; 9] = [1, 2, 4, 6, 8, 12, 16, 24, 32];
 
 pub struct SettingsController {
@@ -34,8 +35,8 @@ fn save_ui_settings(
     let language = usize::try_from(sw.get_language_index())
         .ok()
         .and_then(|idx| SUPPORTED_LANGUAGES.get(idx))
-        .copied()
-        .unwrap_or(SUPPORTED_LANGUAGES[0])
+        .unwrap_or(&SUPPORTED_LANGUAGES[0])
+        .0
         .to_owned();
 
     let mut config = AppConfig::load();
@@ -113,12 +114,7 @@ impl SettingsController {
             .set_hide_quick_drive_free_roam(app.hide_quick_drive_free_roam);
         self.window.set_game_path(app.rw_path.as_str().into());
 
-        let lang_options: Vec<SharedString> = SUPPORTED_LANGUAGES
-            .iter()
-            .map(|&s| SharedString::from(s))
-            .collect();
-        self.window
-            .set_language_options(ModelRc::new(VecModel::from(lang_options)));
+        self.window.set_language_options(language_labels());
         self.window
             .set_language_index(language_index(&app.language));
     }
@@ -184,8 +180,11 @@ impl SettingsController {
     fn bind_language(&self) {
         let app = self.app.clone();
         let weak = self.weak.clone();
-        self.window.on_language_selected(move |lang| {
-            let lang = lang.to_string();
+        self.window.on_language_selected(move |index| {
+            let Some(&(code, _)) = SUPPORTED_LANGUAGES.get(index as usize) else {
+                return;
+            };
+            let lang = code.to_owned();
             if let Ok(mut app) = app.lock() {
                 app.language = lang.clone();
             }
@@ -216,15 +215,49 @@ impl SettingsController {
     fn bind_settings_changed(&self) {
         let app = self.app.clone();
         let weak = self.weak.clone();
+        let timer = std::rc::Rc::new(slint::Timer::default());
+        let pending = timer.clone();
+        let path_app = app.clone();
+        let path_weak = weak.clone();
+        self.window.on_path_edited(move || {
+            let app = path_app.clone();
+            let weak = path_weak.clone();
+            pending.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(500),
+                move || {
+                    let _ = save_ui_settings(&app, &weak);
+                },
+            );
+        });
+        let close_timer = timer.clone();
+        let close_weak = weak.clone();
+        self.window.window().on_close_requested(move || {
+            if close_timer.running()
+                && let Some(sw) = close_weak.upgrade()
+            {
+                sw.invoke_settings_changed();
+            }
+            slint::CloseRequestResponse::HideWindow
+        });
         self.window.on_settings_changed(move || {
+            timer.stop();
             let _ = save_ui_settings(&app, &weak);
         });
     }
 }
 
+pub(crate) fn language_labels() -> ModelRc<SharedString> {
+    let labels: Vec<SharedString> = SUPPORTED_LANGUAGES
+        .iter()
+        .map(|&(_, label)| label.into())
+        .collect();
+    ModelRc::new(VecModel::from(labels))
+}
+
 fn language_index(lang: &str) -> i32 {
     SUPPORTED_LANGUAGES
         .iter()
-        .position(|&l| l == lang)
+        .position(|&(code, _)| code == lang)
         .unwrap_or(0) as i32
 }

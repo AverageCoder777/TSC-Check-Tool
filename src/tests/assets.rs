@@ -284,7 +284,7 @@ fn merges_assets_referenced_with_different_case() {
         let xml = format!(
             "<root xmlns:d=\"http://schemas.microsoft.com/ado/2007/08/dataservices\"><SceneryRenderBlueprint><iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider d:type=\"cDeltaString\">Prov</Provider><Product d:type=\"cDeltaString\">Prod</Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID d:type=\"cDeltaString\">{folder}/Grass.bin</BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID></SceneryRenderBlueprint></root>"
         );
-        std::fs::write(route.join(name), xml).unwrap();
+        std::fs::write(route.join("Scenery").join(name), xml).unwrap();
     }
     let assets = temp.path().join("Assets");
     std::fs::create_dir_all(&assets).unwrap();

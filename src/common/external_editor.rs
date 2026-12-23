@@ -46,7 +46,7 @@ fn has_extension_ignore_ascii_case(path: &Path, expected: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case(expected))
 }
 
-fn uses_structured_serz_xml(path: &Path) -> bool {
+pub(crate) fn uses_structured_serz_xml(path: &Path) -> bool {
     has_extension_ignore_ascii_case(path, "bin")
         || has_extension_ignore_ascii_case(path, "proxybin")
         || has_extension_ignore_ascii_case(path, "GeoPcDx")
@@ -78,7 +78,10 @@ pub fn open_and_sync_with_vscode(
 ) -> Result<(), String> {
     let temp_xml_path = generate_temp_xml_path(binary_asset_path);
     // Разрешаем временный XML с проверкой mtime: перегенерируем, если .bin новее или .bin.xml отсутствует.
-    let initial_xml = resolve_temp_xml(binary_asset_path, &temp_xml_path)?;
+    let Some(initial_xml) = resolve_temp_xml(binary_asset_path, &temp_xml_path)? else {
+        status_callback(Ok("Closed without saving".into()));
+        return Ok(());
+    };
 
     let binary_path = binary_asset_path.to_path_buf();
     let handle = thread::spawn(move || {
@@ -94,8 +97,11 @@ pub fn open_and_sync_with_vscode(
 
 pub fn run_headless(target: &Path) -> Result<(), String> {
     let temp_xml_path = generate_temp_xml_path(target);
-    let initial_xml = resolve_temp_xml(target, &temp_xml_path)
-        .inspect_err(|e| show_native_error(&crate::gettext!("Error"), e))?;
+    let Some(initial_xml) = resolve_temp_xml(target, &temp_xml_path)
+        .inspect_err(|e| show_native_error(&crate::gettext!("Error"), e))?
+    else {
+        return Ok(());
+    };
     run_sync_loop(target, &temp_xml_path, &initial_xml, "Headless").map(|_| ())
 }
 
@@ -140,26 +146,9 @@ fn run_sync_loop(
             return Ok(msg);
         }
 
-        match compile_xml_for_target(binary_path, &final_xml) {
+        match compile_checked(binary_path, &final_xml) {
             Ok(bytes) => {
-                if bytes.len() < 10 {
-                    let err = crate::gettext!(
-                        "Write error: binary file too short ({} bytes).",
-                        bytes.len()
-                    );
-                    show_native_error(&crate::gettext!("Write error"), &err);
-                    return Err(err);
-                }
-                let mut validation_reader = SerzReader::new(&bytes);
-                if let Err(e) = validation_reader.parse() {
-                    let err = crate::gettext!(
-                        "Serialization error: generated binary is corrupted: {}",
-                        e
-                    );
-                    show_native_error(&crate::gettext!("Write error"), &err);
-                    return Err(err);
-                }
-                let backup = create_backup_file(binary_path).ok().flatten();
+                let backup = create_backup_file(binary_path)?;
                 if let Err(e) = write_binary_atomic(binary_path, &bytes) {
                     if let Some(backup_path) = backup
                         && !binary_path.exists()
@@ -188,6 +177,20 @@ fn run_sync_loop(
     }
 }
 
+fn compile_checked(path: &Path, xml: &str) -> Result<Vec<u8>, String> {
+    if xml.contains(crate::common::serz::INCOMPLETE) {
+        return Err(incomplete_warning());
+    }
+    let bytes = compile_xml_for_target(path, xml)?;
+    SerzReader::new(&bytes).parse().map_err(|error| {
+        crate::gettext!(
+            "Serialization error: generated binary is corrupted: {}",
+            error
+        )
+    })?;
+    Ok(bytes)
+}
+
 fn ask_retry_on_xml_error(err: &str) -> bool {
     let prompt = crate::gettext!(
         "An XML syntax error has been detected:\n{0}\n\nOpen the editor again to fix the error?\n(If you click 'No', the file will remain saved as XML next to the original, and the binary will not be affected)",
@@ -202,7 +205,167 @@ fn ask_retry_on_xml_error(err: &str) -> bool {
         == rfd::MessageDialogResult::Yes
 }
 
-fn resolve_temp_xml(binary_asset_path: &Path, temp_xml_path: &Path) -> Result<String, String> {
+fn incomplete_warning() -> String {
+    crate::gettext!(
+        "Only part of this file could be decoded. Restore the missing data and remove the INCOMPLETE comment before saving. Saving will replace the entire file."
+    )
+}
+
+// Only commit the exact input inspected before the confirmation dialog.
+fn install_repair(
+    path: &Path,
+    original: &[u8],
+    plan: &crate::common::serz::repair::Plan,
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let parent = path.parent().ok_or("Missing parent directory")?;
+    let unchanged = || -> Result<(), String> {
+        if fs::symlink_metadata(path)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_file()
+            && fs::read(path).map_err(|e| e.to_string())? == original
+        {
+            return Ok(());
+        }
+        Err(crate::gettext!(
+            "The source changed during inspection. Reopen it to check again."
+        ))
+    };
+    unchanged()?;
+    let stage = |data: &[u8]| -> std::io::Result<tempfile::NamedTempFile> {
+        let mut f = tempfile::NamedTempFile::new_in(parent)?;
+        f.write_all(data)?;
+        f.as_file().sync_all()?;
+        Ok(f)
+    };
+    let fixed = stage(&plan.bytes).map_err(|e| e.to_string())?;
+    let mut backup = stage(original).map_err(|e| e.to_string())?;
+    let mut n = 0;
+    let backup_path = loop {
+        let suffix = if n == 0 {
+            ".bak".into()
+        } else {
+            format!(".bak{n}")
+        };
+        let candidate = append_suffix(path, &suffix);
+        match backup.persist_noclobber(&candidate) {
+            Ok(_) => break candidate,
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                backup = e.file;
+                n += 1;
+            }
+            Err(e) => {
+                return Err(crate::gettext!(
+                    "Failed to create backup {}: {}",
+                    candidate.display(),
+                    e.error
+                ));
+            }
+        }
+    };
+    if fs::read(&backup_path).map_err(|e| e.to_string())? != original {
+        return Err(crate::gettext!("Backup verification failed."));
+    }
+    unchanged()?;
+    fixed
+        .persist(path)
+        .map_err(|e| crate::gettext!("Failed to install {}: {}", path.display(), e.error))?;
+    Ok(backup_path)
+}
+
+fn repair_or_draft(path: &Path, raw: &[u8], error: &str) -> Result<Option<String>, String> {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    let checked = crate::common::serz::repair::plan(raw).and_then(|plan| {
+        if has_extension_ignore_ascii_case(path, "bin") && plan.class.is_empty() {
+            return Err(crate::gettext!("Unknown BIN object type."));
+        }
+        if has_extension_ignore_ascii_case(path, "TgPcDx") {
+            crate::common::serz::validate_tgpcdx_binary(&plan.bytes, None)?;
+        }
+        Ok(plan)
+    });
+    let manual = |detail: &str| {
+        crate::common::serz::recovery_xml(raw).map_err(|e| format!("{error}\n{detail}\n{e}"))
+    };
+    match checked {
+        Ok(plan) => {
+            let mut list = plan
+                .changes
+                .iter()
+                .take(10)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            if plan.changes.len() > 10 {
+                list.push_str(&crate::gettext!("\n… and {} more", plan.changes.len() - 10));
+            }
+            let prompt = crate::gettext!(
+                "{}\n\nClosing tag corrections: {}\n{}\n\nThe full structure and rebuilt SERZ passed validation.\n\nYes — create a .bak backup, replace this file and open the corrected XML.\nNo — open the original XML for manual repair.\nCancel — leave the file unchanged.",
+                if plan.class.is_empty() {
+                    path.display().to_string()
+                } else {
+                    format!(
+                        "{}\n{}  {}",
+                        path.display(),
+                        crate::gettext!("Blueprint type"),
+                        plan.class
+                    )
+                },
+                plan.changes.len(),
+                list
+            );
+            let choice = MessageDialog::new()
+                .set_title(crate::gettext!("Repair SERZ file?"))
+                .set_description(prompt)
+                .set_buttons(MessageButtons::YesNoCancel)
+                .set_level(MessageLevel::Warning)
+                .show();
+            match choice {
+                MessageDialogResult::Yes => {
+                    let backup = install_repair(path, raw, &plan)?;
+                    println!("[SERZ] {} -> {}", path.display(), backup.display());
+                    MessageDialog::new()
+                        .set_title(crate::gettext!("SERZ file repaired"))
+                        .set_description(crate::gettext!(
+                            "Backup: {}\nRun the audit again to refresh the results.",
+                            backup.display()
+                        ))
+                        .show();
+                    Ok(Some(plan.xml))
+                }
+                MessageDialogResult::No => manual("").map(Some),
+                _ => Ok(None),
+            }
+        }
+        Err(detail) => {
+            let draft = manual(&detail)?;
+            let mut prompt = crate::gettext!(
+                "Cannot read SERZ: {}\n\nOpen the damaged XML for manual repair? Check the marked closing tags, save your changes and close the editor to retry conversion. The original will be backed up before replacement.",
+                format!(
+                    "{error}\n{}",
+                    crate::gettext!("Automatic repair unavailable: {}", detail)
+                )
+            );
+            if draft.contains(crate::common::serz::INCOMPLETE) {
+                prompt.push_str("\n\n");
+                prompt.push_str(&incomplete_warning());
+            }
+            let choice = MessageDialog::new()
+                .set_title(crate::gettext!("Error"))
+                .set_description(prompt)
+                .set_buttons(MessageButtons::YesNo)
+                .set_level(MessageLevel::Warning)
+                .show();
+            Ok((choice == MessageDialogResult::Yes).then_some(draft))
+        }
+    }
+}
+
+fn resolve_temp_xml(
+    binary_asset_path: &Path,
+    temp_xml_path: &Path,
+) -> Result<Option<String>, String> {
     let regenerate = match (fs::metadata(temp_xml_path), fs::metadata(binary_asset_path)) {
         (Ok(xml_meta), Ok(bin_meta)) => {
             let xml_mtime = xml_meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -218,15 +381,22 @@ fn resolve_temp_xml(binary_asset_path: &Path, temp_xml_path: &Path) -> Result<St
             let raw = fs::read(binary_asset_path).map_err(|e| {
                 crate::gettext!("Failed to read {}: {}", binary_asset_path.display(), e)
             })?;
-            tracks_bin_to_xml(&raw)?
+            match tracks_bin_to_xml(&raw) {
+                Ok(xml) => xml,
+                Err(error) => match repair_or_draft(binary_asset_path, &raw, &error)? {
+                    Some(xml) => xml,
+                    None => return Ok(None),
+                },
+            }
         } else {
             read_serz_xml(binary_asset_path).map_err(|e| e.to_string())?
         };
         fs::write(temp_xml_path, &xml)
             .map_err(|e| crate::gettext!("Failed to write {}: {}", temp_xml_path.display(), e))?;
-        Ok(xml)
+        Ok(Some(xml))
     } else {
         fs::read_to_string(temp_xml_path)
+            .map(Some)
             .map_err(|e| crate::gettext!("Failed to read {}: {}", temp_xml_path.display(), e))
     }
 }

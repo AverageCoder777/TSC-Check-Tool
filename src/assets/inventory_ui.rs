@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 
 use slint::{ModelRc, SharedString, StandardListViewItem, VecModel};
 
-use crate::app::app_controller::AssetInventoryWindowState;
-use crate::assets::replacement::is_safe_for_global_replacement;
 use crate::common::domain::{ReferencedAsset, TileKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -42,72 +40,44 @@ pub(crate) fn existing_directory_upwards(path: &Path) -> Option<PathBuf> {
     path.ancestors().find(|p| p.is_dir()).map(Path::to_path_buf)
 }
 
-pub fn build_inventory_rows(
-    state: &AssetInventoryWindowState,
+pub fn filtered_inventory(
+    assets: &[ReferencedAsset],
+    query: &str,
+    sort: InventorySort,
     show_missing: bool,
-) -> (
-    Vec<ModelRc<StandardListViewItem>>,
-    Vec<bool>,
-    Vec<bool>,
-    Vec<usize>,
-) {
-    let search = state.search.trim().to_lowercase();
-    let mut matched: Vec<(&ReferencedAsset, usize, usize)> = state
-        .assets
+    umlaut_filter: bool,
+) -> Vec<usize> {
+    let search = query.trim().to_lowercase();
+    // checker publishes assets in path order. Filtering preserves this order.
+    let mut indices: Vec<_> = assets
         .iter()
         .enumerate()
-        .filter(|(_, asset)| matches_filters(asset, show_missing, state.umlaut_filter, &search))
-        .map(|(index, asset)| {
-            let usage_count: usize = asset.uses.iter().map(|u| u.count as usize).sum();
-            (asset, usage_count, index)
-        })
+        .filter(|(_, asset)| matches_filters(asset, show_missing, umlaut_filter, &search))
+        .map(|(i, _)| i)
         .collect();
-
-    match state.sort.column {
-        InventorySortColumn::Path => {
-            if state.sort.descending {
-                matched.sort_unstable_by(|(a, _, _), (b, _, _)| b.path.cmp(&a.path));
+    match sort.column {
+        InventorySortColumn::Path if sort.descending => indices.reverse(),
+        InventorySortColumn::Path => {}
+        InventorySortColumn::Usage => indices.sort_by_key(|&i| {
+            let count = assets[i].usage_count;
+            if sort.descending {
+                usize::MAX - count
             } else {
-                matched.sort_unstable_by(|(a, _, _), (b, _, _)| a.path.cmp(&b.path));
+                count
             }
-        }
-        InventorySortColumn::Usage => {
-            if state.sort.descending {
-                matched.sort_by(|(_, count_a, _), (_, count_b, _)| count_b.cmp(count_a));
-            } else {
-                matched.sort_by_key(|(_, count_a, _)| *count_a);
-            }
-        }
+        }),
     }
+    indices
+}
 
-    let len = matched.len();
-    let mut rows = Vec::with_capacity(len);
-    let mut safe_flags = Vec::with_capacity(len);
-    let mut delete_flags = Vec::with_capacity(len);
-    let mut filtered_indices = Vec::with_capacity(len);
-
-    let mut by_tile: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut count_buf = String::with_capacity(16);
-    let mut tiles_buf = String::with_capacity(128);
-
-    for (asset, usage_count, original_index) in matched {
-        count_buf.clear();
-        let _ = write!(count_buf, "{usage_count}");
-
-        format_tiles(asset, &mut by_tile, &mut tiles_buf);
-
-        let row = vec![
-            list_item(SharedString::from(asset.path.as_str())),
-            list_item(SharedString::from(count_buf.as_str())),
-            list_item(SharedString::from(tiles_buf.as_str())),
-        ];
-        rows.push(ModelRc::new(VecModel::from(row)));
-        safe_flags.push(is_safe_for_global_replacement(&asset.path, &asset.uses));
-        delete_flags.push(can_delete_asset(asset));
-        filtered_indices.push(original_index);
-    }
-
-    (rows, safe_flags, delete_flags, filtered_indices)
+pub fn inventory_row(asset: &ReferencedAsset) -> ModelRc<StandardListViewItem> {
+    let mut tiles = String::new();
+    format_tiles(asset, &mut BTreeMap::new(), &mut tiles);
+    ModelRc::new(VecModel::from(vec![
+        list_item(asset.path.as_str().into()),
+        list_item(asset.usage_count.to_string().into()),
+        list_item(tiles.into()),
+    ]))
 }
 
 fn matches_filters(
@@ -141,7 +111,7 @@ fn matches_filters(
     true
 }
 
-fn can_delete_asset(asset: &ReferencedAsset) -> bool {
+pub fn can_delete_asset(asset: &ReferencedAsset) -> bool {
     !asset.uses.is_empty()
         && asset.uses.iter().all(|u| {
             matches!(

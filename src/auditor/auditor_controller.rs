@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use slint::{ComponentHandle, Weak};
+use slint::{ComponentHandle, ModelExt, Weak};
 
 use crate::app::app_controller::{CheckerApp, LogLevel};
 use crate::auditor::auditor_main::{
@@ -10,6 +10,7 @@ use crate::auditor::auditor_main::{
 };
 use crate::auditor::graph_view::{generate_full_directory_graph, open_dependency_graph_in_browser};
 use crate::common::archive::ApArchiveCache;
+use crate::common::external_editor;
 use crate::common::fs_utils::{normalize_path, to_assets_relative_display};
 #[cfg(windows)]
 use crate::common::windows::open_in_explorer;
@@ -146,7 +147,7 @@ impl AuditorController {
                 if has_whole_assets {
                     w.set_scan_status_text(
                         crate::gettext!(
-                            "Whole Assets folder selected: only duplicate search (hash comparison) will run."
+                            "Select deep scan to audit Assets. Quick mode opens duplicate search."
                         )
                         .into(),
                     );
@@ -193,15 +194,15 @@ impl AuditorController {
                 }
             }
 
-            // Вся папка Assets: не строим граф зависимостей и таблицу проблем,
-            // а только ищем дубликаты по хэшам и открываем менеджер дубликатов.
-            if let Some(whole_assets) = paths
+            let deep = handle.upgrade().is_some_and(|w| w.get_deep_scan());
+            // Preserve the existing duplicate-only shortcut for a quick whole-library scan.
+            if !deep && let Some(whole_assets) = paths
                 .iter()
                 .find(|p| is_whole_assets_folder(p))
                 .cloned()
             {
                 if let Ok(mut s) = state.lock() {
-                    s.all_items.clear();
+                    s.all_items = Arc::default();
                     s.display_items.clear();
                     s.dependency_graph = Default::default();
                     s.full_asset_graph = Default::default();
@@ -216,6 +217,7 @@ impl AuditorController {
                     w.set_scan_progress(0.0);
                     w.set_filtered_rows(slint::ModelRc::new(slint::VecModel::default()));
                     clear_selection(&w);
+                    w.set_scan_stats("".into());
                     w.set_count_all(0);
                     w.set_count_geometry(0);
                     w.set_count_textures(0);
@@ -269,7 +271,7 @@ impl AuditorController {
             let generation = audit_generation.clone();
             let thread_handle = handle.clone();
             let thread_state = state.clone();
-            let ap_cache = ApArchiveCache::new();
+            let ap_cache = ApArchiveCache::for_audit();
 
             std::thread::spawn(move || {
                 let _busy = busy_guard;
@@ -311,7 +313,7 @@ impl AuditorController {
                         &assets_root,
                         max_threads,
                         &ap_cache,
-                        Some(progress_cb),
+                        Some(progress_cb),deep,
                     )
                 }));
 
@@ -343,8 +345,9 @@ impl AuditorController {
                     return;
                 }
 
-                let all_items = report.broken_references;
-                let total_issues = all_items.len();
+                let stats = report.stats.summary();
+                let all_items = Arc::new(report.broken_references);
+                let total_issues = all_items.iter().filter(|r|r.kind.missing()||matches!(r.kind,AssetResourceKind::Unused|AssetResourceKind::Unchecked)).count();
                 let counts = CategoryCounts::from_items(&all_items);
 
                 let (col, asc) = thread_state
@@ -352,12 +355,11 @@ impl AuditorController {
                     .map(|s| (s.sort_col, s.sort_asc))
                     .unwrap_or((0, true));
 
-                let mut display_items = all_items.clone();
-                filter_items(&mut display_items, filter);
-                sort_items(&mut display_items, col, asc);
+                let mut display_items = filter_items(&all_items, filter);
+                sort_items(&all_items, &mut display_items, col, asc);
 
                 if let Ok(mut s) = thread_state.lock() {
-                    s.all_items = all_items;
+                    s.all_items = all_items.clone();
                     s.display_items = display_items.clone();
                     s.dependency_graph = report.dependency_graph;
                     s.full_asset_graph = full_graph;
@@ -374,7 +376,7 @@ impl AuditorController {
                         return;
                     }
                     if let Some(w) = h.upgrade() {
-                        w.set_filtered_rows(map_broken_resources_to_ui(&display_items));
+                        w.set_filtered_rows(map_broken_resources_to_ui(all_items, display_items));
                         w.set_scan_progress(1.0);
                         let final_msg = if total_issues == 0 {
                             crate::gettext!("Check completed: no missing or corrupted files.")
@@ -382,6 +384,7 @@ impl AuditorController {
                             crate::gettext!("Check completed. Found problems: {}.", total_issues)
                         };
                         w.set_scan_status_text(final_msg.into());
+                        w.set_scan_stats(stats.into());
                         clear_selection(&w);
                         w.set_count_all(counts.all);
                         w.set_count_geometry(counts.geometry);
@@ -390,6 +393,14 @@ impl AuditorController {
                         w.set_count_sounds(counts.sounds);
                         w.set_count_children(counts.children);
                         w.set_count_dead(counts.dead);
+                        w.set_count_missing(counts.missing);
+                        w.set_count_animation(counts.animation);
+                        w.set_count_used(counts.used);
+                        w.set_count_external(counts.external);
+                        w.set_count_dynamic(counts.dynamic);
+                        w.set_count_possible(counts.possible);
+                        w.set_count_unchecked(counts.unchecked);
+                        w.set_count_blueprints(counts.blueprints);
                         w.set_is_scanning(false);
                         w.set_is_scan_completed(true);
                     }
@@ -406,11 +417,11 @@ impl AuditorController {
                 let Some(w) = handle.upgrade() else { return };
                 let Ok(mut s) = state.lock() else { return };
 
-                let mut items = s.all_items.clone();
-                filter_items(&mut items, filter_to_kind(filter));
-                sort_items(&mut items, s.sort_col, s.sort_asc);
-                let rows_model = map_broken_resources_to_ui(&items);
-                s.display_items = items;
+                let mut items = filter_items(&s.all_items, filter_to_kind(filter));
+                sort_items(&s.all_items, &mut items, s.sort_col, s.sort_asc);
+                s.display_items = items.clone();
+                let rows_model = map_broken_resources_to_ui(s.all_items.clone(), items);
+                drop(s);
 
                 w.set_current_filter(filter);
                 w.set_filtered_rows(rows_model);
@@ -435,8 +446,10 @@ impl AuditorController {
 
                 let col_now = s.sort_col;
                 let asc_now = s.sort_asc;
-                sort_items(&mut s.display_items, col_now, asc_now);
-                let rows_model = map_broken_resources_to_ui(&s.display_items);
+                let all = s.all_items.clone();
+                sort_items(&all, &mut s.display_items, col_now, asc_now);
+                let rows_model = map_broken_resources_to_ui(all, s.display_items.clone());
+                drop(s);
 
                 w.set_sort_col(col_now as i32);
                 w.set_sort_ascending(asc_now);
@@ -457,33 +470,34 @@ impl AuditorController {
                 return;
             }
 
-            let (is_tex, has_missing, incoming_refs, incoming_note) = state
+            let item = state
                 .lock()
                 .ok()
-                .and_then(|s| {
-                    let item = s.display_items.get(row as usize)?;
-                    let is_tex = is_existing_texture(&item.parent_file)
-                        || is_existing_texture(&item.expected_path);
-                    let has_missing = item.kind != AssetResourceKind::Unused
-                        && !item.expected_path.to_string_lossy().trim().is_empty();
-
-                    let (refs, note) = map_incoming_refs_to_ui(item);
-                    Some((is_tex, has_missing, refs, note))
-                })
-                .unwrap_or_else(|| {
-                    (
-                        false,
-                        false,
-                        slint::ModelRc::new(slint::VecModel::<crate::RefLinkItem>::default()),
-                        String::new(),
-                    )
-                });
-
+                .and_then(|s| s.displayed(row as usize).cloned());
+            let Some(item) = item else {
+                clear_selection(&w);
+                return;
+            };
+            let path = primary_item_path(&item);
+            let exists = path.is_file();
+            w.set_editor_status("".into());
+            w.set_links_expanded(false);
+            w.set_selected_path(path.to_string_lossy().as_ref().into());
+            w.set_details_expanded(false);
+            if item.kind == AssetResourceKind::Unchecked {
+                let info = super::diagnostics::explain(path, &item.reason);
+                w.set_selected_reason(info.explanation.into());
+                w.set_technical_error(item.reason.as_str().into());
+            } else {
+                w.set_selected_reason("".into());
+                w.set_technical_error("".into());
+            }
+            w.set_can_reveal(exists);
+            w.set_can_edit(exists && editable(path));
             w.set_selected_row_index(row);
-            w.set_incoming_refs(incoming_refs);
-            w.set_incoming_refs_note(incoming_note.into());
-            w.set_is_selected_texture(is_tex);
-            w.set_has_missing_file_selected(has_missing);
+            w.set_incoming_refs(map_incoming_refs_to_ui(&item));
+            w.set_is_selected_texture(is_existing_texture(path));
+            w.set_has_missing_file_selected(item.kind.missing());
         });
     }
 
@@ -498,22 +512,12 @@ impl AuditorController {
                     return;
                 }
                 let extracted = state.lock().ok().and_then(|s| {
-                    let item = s.display_items.get(row as usize)?;
+                    let item = s.displayed(row as usize)?;
                     let np = normalize_path(primary_item_path(item));
                     let key = dependency_key(&np);
-                    let incoming: Vec<PathBuf> = s
-                        .dependency_graph
-                        .incoming
-                        .get(&key)
-                        .map(|set| set.iter().cloned().collect())
-                        .unwrap_or_default();
-                    let outgoing: Vec<PathBuf> = s
-                        .dependency_graph
-                        .outgoing
-                        .get(&key)
-                        .map(|set| set.iter().cloned().collect())
-                        .unwrap_or_default();
-                    let missing_refs = if item.kind != AssetResourceKind::Unused
+                    let incoming = s.dependency_graph.neighbours(&key, true);
+                    let outgoing = s.dependency_graph.neighbours(&key, false);
+                    let missing_refs = if item.kind.missing()
                         && !item.expected_path.as_os_str().is_empty()
                         && !item.expected_path.is_file()
                     {
@@ -574,6 +578,60 @@ impl AuditorController {
     }
 
     fn bind_file_actions(&self) {
+        let handle = self.weak.clone();
+        self.window.on_copy_source(move || {
+            let Some(w) = handle.upgrade() else { return };
+            let path = w.get_selected_path();
+            if path.is_empty() {
+                return;
+            }
+            let status =
+                match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(path.to_string())) {
+                    Ok(()) => crate::gettext!("Path copied"),
+                    Err(e) => e.to_string(),
+                };
+            w.set_editor_status(status.into());
+        });
+        let handle = self.weak.clone();
+        self.window.on_edit_source(move || {
+            let Some(w) = handle.upgrade() else { return };
+            if !w.get_can_edit() {
+                return;
+            }
+            let path = PathBuf::from(w.get_selected_path().as_str());
+            if !path.is_file() || !editable(&path) {
+                w.set_editor_status(crate::gettext!("File not found").into());
+                return;
+            }
+            let weak = handle.clone();
+            w.set_editor_status(crate::gettext!("Opening editor…").into());
+            std::thread::spawn(move || {
+                let selected = path.clone();
+                let notify = move |result: Result<String, String>| {
+                    let weak = weak.clone();
+                    let selected = selected.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak.upgrade()
+                            && w.get_selected_path().as_str() == selected.to_string_lossy()
+                        {
+                            w.set_editor_status(result.unwrap_or_else(|e| e).into());
+                        }
+                    });
+                };
+                if external_editor::uses_structured_serz_xml(&path) {
+                    if let Err(e) =
+                        external_editor::open_and_sync_with_vscode(&path, notify.clone())
+                    {
+                        notify(Err(e))
+                    } else {
+                        notify(Ok(String::new()))
+                    }
+                } else {
+                    notify(external_editor::launch_editor(&path, false).map(|_| String::new()));
+                }
+            });
+        });
+
         {
             let state = self.state.clone();
             let app = self.app.clone();
@@ -582,8 +640,7 @@ impl AuditorController {
                     return;
                 }
                 let target_path = state.lock().ok().and_then(|s| {
-                    s.display_items
-                        .get(row as usize)
+                    s.displayed(row as usize)
                         .map(|item| item.expected_path.clone())
                 });
                 if let Some(path) = target_path
@@ -634,6 +691,14 @@ struct CategoryCounts {
     sounds: i32,
     children: i32,
     dead: i32,
+    missing: i32,
+    animation: i32,
+    used: i32,
+    external: i32,
+    dynamic: i32,
+    possible: i32,
+    unchecked: i32,
+    blueprints: i32,
 }
 
 impl CategoryCounts {
@@ -643,7 +708,18 @@ impl CategoryCounts {
             ..Self::default()
         };
         for item in items {
+            counts.missing += i32::from(item.kind.missing());
             match item.kind {
+                AssetResourceKind::Used => counts.used += 1,
+                AssetResourceKind::External => counts.external += 1,
+                AssetResourceKind::Dynamic => counts.dynamic += 1,
+                AssetResourceKind::Possible => counts.possible += 1,
+                AssetResourceKind::Unchecked => counts.unchecked += 1,
+                AssetResourceKind::Blueprint => {
+                    counts.blueprints += 1;
+                    counts.all -= 1;
+                }
+                AssetResourceKind::Animation => counts.animation += 1,
                 AssetResourceKind::Geometry => counts.geometry += 1,
                 AssetResourceKind::Texture => counts.textures += 1,
                 AssetResourceKind::Script => counts.scripts += 1,
@@ -664,7 +740,21 @@ fn clear_selection(w: &FolderAuditorWindow) {
     w.set_incoming_refs(slint::ModelRc::new(
         slint::VecModel::<crate::RefLinkItem>::default(),
     ));
-    w.set_incoming_refs_note("".into());
+    w.set_selected_path("".into());
+    w.set_details_expanded(false);
+    w.set_technical_error("".into());
+    w.set_selected_reason("".into());
+    w.set_can_edit(false);
+    w.set_can_reveal(false);
+    w.set_editor_status("".into());
+    w.set_links_expanded(false);
+}
+
+fn editable(path: &Path) -> bool {
+    external_editor::uses_structured_serz_xml(path)
+        || path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lua") || e.eq_ignore_ascii_case("xml"))
 }
 
 fn primary_item_path(item: &BrokenResourceRef) -> &Path {
@@ -688,17 +778,10 @@ fn is_existing_texture(path: &Path) -> bool {
     is_tex_ext && path.is_file()
 }
 
-fn map_incoming_refs_to_ui(
-    item: &BrokenResourceRef,
-) -> (slint::ModelRc<crate::RefLinkItem>, String) {
+fn map_incoming_refs_to_ui(item: &BrokenResourceRef) -> slint::ModelRc<crate::RefLinkItem> {
     if item.kind == AssetResourceKind::Unused || item.all_parents.is_empty() {
-        return (
-            slint::ModelRc::new(slint::VecModel::<crate::RefLinkItem>::default()),
-            crate::gettext!("Not used by any blueprint (.bin) or a mesh (.GeoPcDx) in the product")
-                .to_string(),
-        );
+        return Default::default();
     }
-
     let mut parents: Vec<&PathBuf> = item.all_parents.iter().collect();
     parents.sort_by(|a, b| {
         a.to_string_lossy()
@@ -714,10 +797,7 @@ fn map_incoming_refs_to_ui(
         })
         .collect();
 
-    (
-        slint::ModelRc::new(slint::VecModel::from(rows)),
-        String::new(),
-    )
+    slint::ModelRc::new(slint::VecModel::from(rows))
 }
 
 fn split_source_display(display: &str) -> (String, String) {
@@ -730,42 +810,52 @@ fn split_source_display(display: &str) -> (String, String) {
 fn filter_to_kind(filter: crate::AuditorFilter) -> Option<AssetResourceKind> {
     match filter {
         crate::AuditorFilter::All => None,
+        crate::AuditorFilter::Blueprints => Some(AssetResourceKind::Blueprint),
         crate::AuditorFilter::Geometry => Some(AssetResourceKind::Geometry),
         crate::AuditorFilter::Texture => Some(AssetResourceKind::Texture),
         crate::AuditorFilter::Animation => Some(AssetResourceKind::Animation),
         crate::AuditorFilter::Script => Some(AssetResourceKind::Script),
         crate::AuditorFilter::Sound => Some(AssetResourceKind::Sound),
         crate::AuditorFilter::ChildBlueprint => Some(AssetResourceKind::ChildBlueprint),
+        crate::AuditorFilter::Missing => Some(AssetResourceKind::Missing),
+        crate::AuditorFilter::Used => Some(AssetResourceKind::Used),
+        crate::AuditorFilter::External => Some(AssetResourceKind::External),
+        crate::AuditorFilter::Dynamic => Some(AssetResourceKind::Dynamic),
+        crate::AuditorFilter::Possible => Some(AssetResourceKind::Possible),
+        crate::AuditorFilter::Unchecked => Some(AssetResourceKind::Unchecked),
         crate::AuditorFilter::Unused => Some(AssetResourceKind::Unused),
     }
 }
 
-pub(crate) fn map_broken_resources_to_ui(
-    items: &[BrokenResourceRef],
+fn map_broken_resources_to_ui(
+    items: Arc<Vec<BrokenResourceRef>>,
+    indices: Vec<usize>,
 ) -> slint::ModelRc<crate::BrokenResourceItem> {
-    let rows: Vec<crate::BrokenResourceItem> = items
-        .iter()
-        .enumerate()
-        .map(|(idx, r)| {
-            let is_dead = r.kind == AssetResourceKind::Unused;
-            let parent_display = to_assets_relative_display(&r.parent_file);
-            let (source_dir, source_name) = split_source_display(&parent_display);
-            crate::BrokenResourceItem {
-                id: idx as i32,
-                kind_str: r.kind.label().to_string().into(),
-                expected_path: if is_dead {
-                    "".into()
-                } else {
-                    to_assets_relative_display(&r.expected_path).into()
-                },
-                source_dir: source_dir.into(),
-                source_name: source_name.into(),
-                sources_count: r.all_parents.len() as i32,
-                is_dead,
-            }
-        })
-        .collect();
-    slint::ModelRc::new(slint::VecModel::from(rows))
+    let order: Vec<_> = indices.into_iter().enumerate().collect();
+    slint::ModelRc::new(slint::VecModel::from(order).map(move |(idx, i)| {
+        let r = &items[i];
+        let is_dead = r.kind == AssetResourceKind::Unused;
+        let parent_display = to_assets_relative_display(&r.parent_file);
+        let (source_dir, source_name) = split_source_display(&parent_display);
+        crate::BrokenResourceItem {
+            id: idx as i32,
+            is_issue: r.kind.missing() || r.kind == AssetResourceKind::Unchecked,
+            kind_str: crate::gettext!(r.kind.label()).into(),
+            expected_path: if r.kind == AssetResourceKind::Unchecked {
+                super::diagnostics::explain(&r.parent_file, &r.reason)
+                    .title
+                    .into()
+            } else if !r.kind.missing() {
+                crate::gettext!(&r.reason).into()
+            } else {
+                to_assets_relative_display(&r.expected_path).into()
+            },
+            source_dir: source_dir.into(),
+            source_name: source_name.into(),
+            sources_count: r.all_parents.len() as i32,
+            is_dead,
+        }
+    }))
 }
 
 #[cfg(test)]

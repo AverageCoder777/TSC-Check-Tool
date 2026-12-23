@@ -32,6 +32,7 @@ pub struct ApArchiveCache {
     pub inner: Mutex<HashMap<PathBuf, HashSet<String>>>,
     archive_meta: Mutex<HashMap<PathBuf, ApArchiveMeta>>,
     load_once: Once,
+    deferred: Option<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for ApArchiveCache {
@@ -41,11 +42,27 @@ impl Default for ApArchiveCache {
 }
 
 impl ApArchiveCache {
+    // Parallel product scans share the same archive catalog. Serialize it once.
+    pub(crate) fn for_audit() -> Self {
+        Self {
+            deferred: Some(std::sync::atomic::AtomicBool::new(false)),
+            ..Self::new()
+        }
+    }
+    pub(crate) fn flush_deferred(&self) {
+        if let Some(flag) = &self.deferred
+            && flag.swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.save_disk_cache();
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
             archive_meta: Mutex::new(HashMap::new()),
             load_once: Once::new(),
+            deferred: None,
         }
     }
 
@@ -132,7 +149,7 @@ impl ApArchiveCache {
                     .modified()
                     .ok()
                     .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
+                    .map_or(0, |d| d.as_nanos() as u64);
 
                 let hit_cache = self.archive_meta.lock().ok().is_some_and(|meta_guard| {
                     if let Some(cached) = meta_guard.get(&archive_path)
@@ -196,7 +213,11 @@ impl ApArchiveCache {
             guard.insert(norm_dir, files);
         }
         if changed {
-            self.save_disk_cache();
+            if let Some(flag) = &self.deferred {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+            } else {
+                self.save_disk_cache();
+            }
         }
     }
 

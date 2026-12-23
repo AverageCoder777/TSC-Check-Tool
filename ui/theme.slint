@@ -1,0 +1,48 @@
+import { Palette, Button, LineEdit } from "std-widgets.slint";
+
+export component AppWindow inherits Window {
+    default-font-family: "Inter";
+    init => { Palette.color-scheme = ColorScheme.dark; }
+}
+
+export component SearchField inherits HorizontalLayout {
+    in property <string> placeholder-text;
+    in-out property <string> text;
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback accepted();
+    spacing: 4px;
+    horizontal-stretch: 1;
+    field := LineEdit {
+        horizontal-stretch: 1;
+        placeholder-text: root.placeholder-text;
+        enabled: root.enabled;
+        text <=> root.text;
+        edited(value) => { root.edited(value); }
+        accepted => { root.accepted(); }
+    }
+    if root.text != "": Button {
+        text: "×";
+        enabled: root.enabled;
+        clicked => {
+            root.text = "";
+            root.edited("");
+            field.focus();
+        }
+    }
+}
+
+export global Theme {
+    out property <color> panel: #181b20;
+    out property <color> header: #222830;
+    out property <color> border: #414b5a;
+    out property <color> muted: #b7c2d0;
+    out property <color> selected: #14533c;
+    out property <color> accent: #22c55e;
+    out property <color> accent-text: #86efac;
+    // The Windows backend refreshes its system accent when a window opens.
+    private property <brush> widget-accent: Palette.accent-background;
+    callback restore-accent();
+    changed widget-accent => { root.restore-accent(); }
+    out property <length> gap: 8px;
+}

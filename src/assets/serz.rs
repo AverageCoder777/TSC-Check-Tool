@@ -2,7 +2,6 @@ use std::fs;
 use std::io::Error;
 use std::path::Path;
 
-use crate::common::hash::sha256_hex;
 use crate::common::serz::SerzReader;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,18 +35,6 @@ impl From<AssetError> for String {
 pub(crate) fn read_serz_xml(asset_path: &Path) -> Result<String, SerzError> {
     let bytes = fs::read(asset_path)?;
     serz_xml_from_bytes(&bytes)
-}
-
-/// Читает файл один раз и одновременно возвращает XML и SHA-256 исходных
-/// байтов. Используется аудитором, чтобы geo-hardlink не перечитывал файлы.
-pub(crate) fn read_serz_xml_with_hash(
-    asset_path: &Path,
-) -> Result<(String, String, u64), SerzError> {
-    let bytes = fs::read(asset_path)?;
-    let hash = sha256_hex(&bytes);
-    let size = bytes.len() as u64;
-    let xml = serz_xml_from_bytes(&bytes)?;
-    Ok((xml, hash, size))
 }
 
 fn serz_xml_from_bytes(bytes: &[u8]) -> Result<String, SerzError> {

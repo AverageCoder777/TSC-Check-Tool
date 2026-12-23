@@ -4,15 +4,19 @@ version = 4
 
 [[package]]
 name = "TSC_Check_Tool"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arboard",
+ "bincode",
  "bytemuck",
  "chrono",
+ "crc32fast",
  "ddsfile",
  "encoding_rs",
  "gettext",
  "glam",
+ "image",
+ "indexmap",
  "memchr",
  "open",
  "pollster",

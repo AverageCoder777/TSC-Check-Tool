@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelExt, ModelRc, SharedString, VecModel, Weak};
 
 use crate::MissingAssetsWindow;
 use crate::app::app_controller::{CheckerApp, LogLevel};
@@ -31,73 +31,54 @@ impl MissingAssetsController {
         }
     }
 
-    /// Пересборка всех отображаемых массивов (с учётом текстового фильтра) без
-    /// сброса выделения: выделенный ассет сохраняется, если он попадает под
-    /// фильтр, иначе сбрасывается в -1.
     fn refresh_missing_view(app: &CheckerApp, mw: &MissingAssetsWindow, query: &str) {
         let Some(result) = app.result.as_ref() else {
             return;
         };
-        let missing = &result.missing_assets;
-        let trimmed = query.trim();
-        let query_lower =
-            (!trimmed.is_empty() && !trimmed.is_ascii()).then(|| trimmed.to_lowercase());
+        let rows: Vec<_> = result
+            .missing_assets
+            .iter()
+            .map(|m| {
+                let path = m.path.as_str();
+                let cut = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+                let safe = crate::assets::is_safe_for_global_replacement(path, &m.uses);
+                crate::MissingRow {
+                    path: path.into(),
+                    search_key: path.to_lowercase().into(),
+                    directory: path[..cut].into(),
+                    file: path[cut..].into(),
+                    uses: m.uses.len() as i32,
+                    repair: m.suggested_repair.as_deref().unwrap_or_default().into(),
+                    corrupted: m.is_corrupted_link,
+                    kind: RouteAssetType::label(m.asset_type).into(),
+                    replaceable: safe,
+                    deletable: safe
+                        && matches!(m.asset_type, RouteAssetType::Scenery | RouteAssetType::Loft),
+                }
+            })
+            .collect();
+        mw.set_can_repair_all(rows.iter().any(|r| !r.repair.is_empty()));
+        mw.set_all_missing(ModelRc::new(VecModel::from(rows)));
+        mw.set_selected_asset(-1);
+        Self::filter_missing(mw, query);
+    }
 
-        let sel_path = selected_asset_path(mw, mw.get_selected_asset());
-
-        let mut paths = Vec::with_capacity(missing.len());
-        let mut counts = Vec::with_capacity(missing.len());
-        let mut repairs = Vec::with_capacity(missing.len());
-        let mut corrupted = Vec::with_capacity(missing.len());
-        let mut types = Vec::with_capacity(missing.len());
-        let mut safe = Vec::with_capacity(missing.len());
-        let mut dirs = Vec::with_capacity(missing.len());
-        let mut files = Vec::with_capacity(missing.len());
-        let mut new_sel = -1i32;
-
-        for m in missing.iter().filter(|m| {
-            if trimmed.is_empty() {
-                true
-            } else if let Some(q) = &query_lower {
-                m.path.to_lowercase().contains(q)
-            } else {
-                contains_ignore_ascii_case(m.path.as_bytes(), trimmed.as_bytes())
-            }
-        }) {
-            let p = m.path.as_str();
-            let cut = p.rfind(['/', '\\']).map_or(0, |i| i + 1);
-            paths.push(SharedString::from(p));
-            counts.push(m.uses.len() as i32);
-            repairs.push(SharedString::from(
-                m.suggested_repair.as_deref().unwrap_or(""),
-            ));
-            corrupted.push(m.is_corrupted_link);
-            types.push(SharedString::from(RouteAssetType::label(m.asset_type)));
-            safe.push(crate::assets::is_safe_for_global_replacement(
-                &m.path, &m.uses,
-            ));
-            dirs.push(SharedString::from(&p[..cut]));
-            files.push(SharedString::from(&p[cut..]));
-            if let Some(sp) = sel_path.as_deref()
-                && p == sp
-            {
-                new_sel = (paths.len() - 1) as i32;
-            }
+    fn filter_missing(mw: &MissingAssetsWindow, query: &str) {
+        let selected = selected_asset_path(mw, mw.get_selected_asset());
+        let q = query.trim().to_lowercase();
+        let all = mw.get_all_missing();
+        let filtered = if q.is_empty() {
+            all
+        } else {
+            ModelRc::new(all.filter(move |row| row.search_key.contains(&q)))
+        };
+        let selected = selected.and_then(|path| filtered.iter().position(|row| row.path == path));
+        mw.set_missing_assets(filtered);
+        mw.set_selected_asset(selected.map_or(-1, |i| i as i32));
+        if selected.is_none() {
+            mw.set_active_tile_list(ModelRc::default());
+            mw.set_active_tile_asset("".into());
         }
-
-        let has_repair = repairs.iter().any(|r| !r.is_empty());
-        mw.set_missing_assets(ModelRc::new(VecModel::from(paths)));
-        mw.set_missing_counts(ModelRc::new(VecModel::from(counts)));
-        mw.set_missing_suggested_repairs(ModelRc::new(VecModel::from(repairs)));
-        mw.set_missing_corrupted(ModelRc::new(VecModel::from(corrupted)));
-        mw.set_missing_asset_types(ModelRc::new(VecModel::from(types)));
-        mw.set_missing_is_safe(ModelRc::new(VecModel::from(safe)));
-        mw.set_missing_asset_dirs(ModelRc::new(VecModel::from(dirs)));
-        mw.set_missing_asset_files(ModelRc::new(VecModel::from(files)));
-        mw.set_can_repair_all(has_repair);
-        mw.set_active_tile_list(ModelRc::new(VecModel::<crate::TileEntry>::default()));
-        mw.set_active_tile_asset("".into());
-        mw.set_selected_asset(new_sel);
     }
 
     pub fn bind(&self) {
@@ -278,7 +259,7 @@ impl MissingAssetsController {
             let Some(selected_path) = selected_asset_path(&mw, idx) else {
                 return;
             };
-            let (missing, rw_path) = {
+            let (missing, rw_path, result_revision) = {
                 let Ok(app) = app.lock() else { return };
                 let Some(missing) = app.result.as_ref().and_then(|r| {
                     r.missing_assets
@@ -288,7 +269,7 @@ impl MissingAssetsController {
                 }) else {
                     return;
                 };
-                (missing, app.clean_rw_path())
+                (missing, app.clean_rw_path(), app.result_revision)
             };
             if !crate::assets::is_safe_for_global_replacement(&missing.path, &missing.uses) {
                 if let Ok(mut app) = app.lock() {
@@ -329,10 +310,11 @@ impl MissingAssetsController {
                     let Some(pc) = borrowed.as_ref() else { return };
                     if let Ok(mut st) = pc.state.lock() {
                         *st = Some(ApPickerState {
+                            result_revision,
                             archive_path: replacement.clone(),
                             missing: missing.clone(),
                             rw_path: rw_path.to_string_lossy().into_owned(),
-                            entries: entries.clone(),
+                            search_keys: entries.iter().map(|e| e.to_lowercase()).collect(),
                         });
                     }
                     if let Some(pw) = pc.weak.upgrade() {
@@ -443,13 +425,6 @@ impl MissingAssetsController {
                                 LogLevel::Warning,
                             );
                         }
-                        let remaining: Vec<String> = app
-                            .result
-                            .as_ref()
-                            .map(|r| r.missing_assets.iter().map(|m| m.path.clone()).collect())
-                            .unwrap_or_default();
-                        app.missing_assets_popup =
-                            (!remaining.is_empty()).then_some(remaining);
                         crate::schedule_ui_sync();
 
                         let query = mw.get_missing_search_query().to_string();
@@ -468,19 +443,20 @@ impl MissingAssetsController {
     }
 
     fn bind_search(&self) {
-        let app = self.app.clone();
         let handle = self.weak.clone();
         self.window.on_search_changed(move |query| {
-            let Some(mw) = handle.upgrade() else { return };
-            let Ok(app) = app.lock() else { return };
-            Self::refresh_missing_view(&app, &mw, &query);
+            if let Some(mw) = handle.upgrade() {
+                Self::filter_missing(&mw, &query);
+            }
         });
     }
 
     pub fn sync_missing_popup(&self, app: &mut CheckerApp) {
         if app.is_checking()
-            || app.result.is_none()
-            || app.missing_assets_popup.is_none()
+            || app
+                .result
+                .as_ref()
+                .is_none_or(|r| r.missing_assets.is_empty())
             || app.missing_assets_shown
         {
             return;
@@ -507,7 +483,7 @@ fn selected_asset_path(mw: &MissingAssetsWindow, idx: i32) -> Option<String> {
     }
     mw.get_missing_assets()
         .row_data(idx as usize)
-        .map(|s| s.to_string())
+        .map(|s| s.path.to_string())
         .filter(|s| !s.is_empty())
 }
 
@@ -533,13 +509,4 @@ fn tile_kind_badge(kind: TileKind) -> &'static str {
         TileKind::RoadsMaster => "[Roads.bin]",
         TileKind::RouteProps => "[Properties]",
     }
-}
-
-fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
 }

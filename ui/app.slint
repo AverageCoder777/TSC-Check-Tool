@@ -1,3 +1,5 @@
+export { Theme } from "theme.slint";
+import { Theme, AppWindow, SearchField } from "theme.slint";
 import {
     VerticalBox,
     HorizontalBox,
@@ -47,7 +49,7 @@ export enum AuditorFilter {
     script,
     sound,
     child-blueprint,
-    unused,
+    unused, missing,used,external,dynamic,possible,unchecked,blueprints,
 }
 
 export struct RouteItem {
@@ -68,6 +70,7 @@ export struct IssueRowData {
 }
 
 export struct BrokenResourceItem {
+    is_issue: bool,
     id: int,
     kind_str: string,
     expected_path: string,
@@ -87,16 +90,16 @@ export struct LogLine {
     color: color,
 }
 
-export component MainWindow inherits Window {
+export component MainWindow inherits AppWindow {
     title: @tr("TSC Check Tool");
-    min-width: 1350px;
-    min-height: 1000px;
-    default-font-family: "Inter";
+    min-width: 960px;
+    min-height: 600px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    private property <length> sidebar-width: 320px;
 
     in property <[RouteItem]> route-items: [];
     in-out property <bool> route-thumbnails-enabled: true;
-    in-out property <bool> ignore-list-open: false;
-    in property <[string]> ignored-routes: [];
     in property <[string]> incomplete-folders: [];
     in-out property <bool> show-incomplete-warning: false;
     in property <[LogLine]> log-lines: [];
@@ -121,6 +124,8 @@ export component MainWindow inherits Window {
     callback reset-log();
     callback open-route-folder();
     callback show-inventory();
+    callback show-missing();
+    in property <int> inventory-count;
     callback open-folder-auditor();
     callback open-settings();
     callback scenario-selected(int);
@@ -131,16 +136,30 @@ export component MainWindow inherits Window {
     callback show-editor-duplicates();
 
     HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
         VerticalBox {
-            preferred-width: 380px;
-            min-width: 380px;
-            max-width: 380px;
-            horizontal-stretch: 0;
+            width: min(root.sidebar-width, root.width * 0.36);
+
+            HorizontalLayout {
+                spacing: Theme.gap;
+                Button {
+                    horizontal-stretch: 1;
+                    text: @tr("Asset check");
+                    clicked => { open-folder-auditor(); }
+                }
+                Button {
+                    text: @tr("SettingsWindow" => "Settings");
+                    clicked => { open-settings(); }
+                }
+            }
 
             HorizontalLayout {
                 spacing: 6px;
 
-                LineEdit {
+                SearchField {
                     horizontal-stretch: 1;
                     placeholder-text: @tr("Searching routes");
                     text <=> search-query;
@@ -152,40 +171,10 @@ export component MainWindow inherits Window {
                 if search-query != "": Text {
                     text: @tr("{} found", route-items.length);
                     font-size: 12px;
-                    color: #999999;
+                    color: Theme.muted;
                     vertical-alignment: center;
                 }
 
-                Rectangle {
-                    min-width: 32px;
-                    preferred-width: 32px;
-                    min-height: 30px;
-                    preferred-height: 32px;
-                    border-radius: 4px;
-                    background: settings_touch.pressed ? #4a4a4d : (settings_touch.has-hover ? #3a3a3a : #2a2a2a);
-
-                    settings_touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { open-settings(); }
-                    }
-
-                    HorizontalLayout {
-                        alignment: center;
-
-                        Text {
-                            text: "⚙";
-                            font-family: "Segoe UI Symbol";
-                            font-size: 16px;
-                            color: #ffffff;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                Button {
-                    text: @tr("Asset check");
-                    clicked => { open-folder-auditor(); }
-                }
             }
 
             ListView {
@@ -193,9 +182,10 @@ export component MainWindow inherits Window {
                 for item[i] in route-items: Rectangle {
                     min-height: 52px;
                     preferred-height: 56px;
-                    background: i == selected-route ? #3a3a3a : transparent;
+                    background: i == selected-route ? Theme.selected : transparent;
 
                     TouchArea {
+                        enabled: !root.is-checking;
                         clicked => {
                             selected-route = i;
                             route-selected(i);
@@ -231,17 +221,30 @@ export component MainWindow inherits Window {
             }
         }
 
+        Rectangle {
+            width: 5px;
+            background: divider.has-hover || divider.pressed ? Theme.accent : Theme.border;
+            divider := TouchArea {
+                mouse-cursor: col-resize;
+                moved => {
+                    if self.pressed {
+                        root.sidebar-width = clamp(parent.x + self.mouse-x - self.pressed-x, 260px, min(440px, root.width * 0.36));
+                    }
+                }
+            }
+        }
+
         VerticalBox {
             horizontal-stretch: 1;
             padding: 8px;
             spacing: 6px;
-            if selected-route >= 0: HorizontalLayout {
+            if selected-route >= 0 && selected-route < route-items.length: HorizontalLayout {
                 spacing: 12px;
                 alignment: LayoutAlignment.start;
 
-                Rectangle {
-                    width: 200px;
-                    height: 100px;
+                if route-thumbnails-enabled && root.width >= 1100px: Rectangle {
+                    width: 160px;
+                    height: 80px;
                     horizontal-stretch: 0;
                     border-radius: 6px;
                     clip: true;
@@ -273,7 +276,7 @@ export component MainWindow inherits Window {
                         Text {
                             text: "GUID: " + selected-route-id;
                             font-size: 12px;
-                            color: #999999;
+                            color: Theme.muted;
                             overflow: TextOverflow.elide;
                         }
 
@@ -304,13 +307,24 @@ export component MainWindow inherits Window {
                     }
                 }
             }
-            Rectangle {
-                height: 16px;
-            }
-
-            Text {
-                text: @tr("Route scenarios:");
-                font-size: 14px;
+            HorizontalLayout {
+                spacing: Theme.gap;
+                Button {
+                    primary: true;
+                    text: @tr("Check route");
+                    enabled: selected-route >= 0 && !is-checking;
+                    clicked => { start-check(); }
+                }
+                Button {
+                    text: @tr("ScenarioWindow" => "Open folder");
+                    enabled: selected-route >= 0;
+                    clicked => { open-route-folder(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: show_log ? @tr("Hide log") : @tr("Show log");
+                    clicked => { show_log = !show_log; }
+                }
             }
 
             if scenario-items.length > 0 && selected-route >= 0: HorizontalBox {
@@ -341,9 +355,9 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 min-height: 120px;
                 border-width: 1px;
-                border-color: #444444;
+                border-color: Theme.border;
                 border-radius: 4px;
-                background: #181818;
+                background: Theme.panel;
                 clip: true;
 
                 if scenario-items.length == 0 || selected-route < 0: VerticalBox {
@@ -375,7 +389,7 @@ export component MainWindow inherits Window {
                     horizontal-stretch: 1;
                     for s[i] in scenario-items: Rectangle {
                         height: 26px;
-                        background: i == selected-scenario ? #3a3a3a : (Math.mod(i, 2) == 0 ? #1f1f1f : #262626);
+                        background: i == selected-scenario ? Theme.selected : (Math.mod(i, 2) == 0 ? #1f1f1f : #262626);
 
                         TouchArea {
                             clicked => {
@@ -413,40 +427,19 @@ export component MainWindow inherits Window {
                 }
             }
 
-            HorizontalBox {
-                min-height: 30px;
-                preferred-height: 40px;
-
-                Rectangle {
-                    min-height: 30px;
-                    preferred-height: 32px;
-                    horizontal-stretch: 0;
-                    border-radius: 4px;
-                    background: route_check_touch.pressed ? #047857 : (route_check_touch.has-hover ? #10b981 : #059669);
-
-                    route_check_touch := TouchArea {
-                        enabled: selected-route >= 0;
-                        clicked => { show_log = true; start-check(); }
-                    }
-
-                    HorizontalLayout {
-                        alignment: center;
-
-                        Text {
-                            text: @tr("Check route");
-                            font-size: 14px;
-                            font-weight: 600;
-                            color: #ffffff;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
+            HorizontalLayout {
+                spacing: Theme.gap;
                 Button {
                     min-height: 30px;
-                    text: @tr("Show all assets");
+                    text: @tr("Show all assets") + (has-result ? " (" + inventory-count + ")" : "");
                     enabled: has-result;
                     clicked => { show-inventory(); }
+                }
+
+                if has-result: Button {
+                    text: @tr("MissingAssetsWindow" => "Missing objects") + " (" + missing-assets-count + ")";
+                    enabled: missing-assets-count > 0;
+                    clicked => { root.show-missing(); }
                 }
 
                 Button {
@@ -458,20 +451,15 @@ export component MainWindow inherits Window {
                     clicked => { show-editor-duplicates(); }
                 }
 
-                Button {
-                    min-height: 30px;
-                    text: show_log ? @tr("Hide log") : @tr("Show log");
-                    clicked => { show_log = !show_log; }
-                }
             }
 
             if show_log: Rectangle {
-                height: 160px;
+                height: clamp(root.height * 0.19, 96px, 180px);
                 width: 100%;
                 border-width: 1px;
-                border-color: #444444;
+                border-color: Theme.border;
                 border-radius: 4px;
-                background: #1a1a1a;
+                background: Theme.panel;
                 clip: true;
 
                 VerticalLayout {
@@ -505,8 +493,9 @@ export component MainWindow inherits Window {
             }
             Text {
                 text: status;
+                overflow: elide;
                 font-size: 13px;
-                color: missing-assets-count > 0 ? #ef4444 : #22c55e;
+                color: !has-result ? Theme.muted : (missing-assets-count > 0 ? #fbbf24 : #22c55e);
             }
         }
     }
@@ -588,15 +577,18 @@ export component MainWindow inherits Window {
     }
 }
 
-export component AssetInventoryWindow inherits Window {
+export component AssetInventoryWindow inherits AppWindow {
     title: @tr("Route assets list");
     min-width: 900px;
-    min-height: 700px;
+    min-height: 500px;
+    preferred-height: 700px;
 
     in property <[ [StandardListViewItem] ]> inventory-rows;
     in property <[bool]> inventory-is-safe: [];
     in property <[bool]> inventory-can-delete: [];
     in property <bool> show-missing-only: false;
+    in property <bool> filter-pending: false;
+    in property <bool> symbols-only: false;
     in-out property <string> search-query: "";
     in-out property <int> current-row: -1;
     in-out property <int> selected-asset: -1;
@@ -613,7 +605,7 @@ export component AssetInventoryWindow inherits Window {
 
     VerticalBox {
         HorizontalBox {
-            LineEdit {
+            SearchField {
                 placeholder-text: @tr("Search by path, tile, or source file");
                 text <=> search-query;
                 edited(text) => { root.search-changed(text); }
@@ -624,66 +616,17 @@ export component AssetInventoryWindow inherits Window {
                 clicked => { toggle-missing-only(); }
             }
 
+            Text {
+                text: filter-pending ? "…" : @tr("MainWindow" => "{} found", inventory-rows.length);
+                color: Theme.muted;
+                vertical-alignment: center;
+            }
             Button {
-                text: @tr("Open in editor");
-                clicked => { root.open-in-editor(); }
-            }
-
-            Rectangle {
-                property <bool> can_replace: selected-asset >= 0 && selected-asset < inventory-is-safe.length && inventory-is-safe[selected-asset];
-                min-width: 190px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: !can_replace ? #262626 : (replace_touch.pressed ? #047857 : (replace_touch.has-hover ? #10b981 : #059669));
-
-                replace_touch := TouchArea {
-                    enabled: can_replace;
-                    clicked => { root.replace-inventory-asset(selected-asset); }
-                }
-
-                Text {
-                    text: @tr("Replace");
-                    color: !can_replace ? #666666 : #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            Rectangle {
-                property <bool> can_delete: selected-asset >= 0 && selected-asset < inventory-can-delete.length && inventory-can-delete[selected-asset];
-                min-width: 170px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: !can_delete ? #262626 : (delete_touch.pressed ? #991b1b : (delete_touch.has-hover ? #dc2626 : #991b1b));
-
-                delete_touch := TouchArea {
-                    enabled: can_delete;
-                    clicked => { root.delete-inventory-asset(selected-asset); }
-                }
-
-                Text {
-                    text: @tr("Delete");
-                    color: !can_delete ? #666666 : #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            Button {
-                text: @tr("Check symbols");
+                text: (symbols-only ? "✓ " : "") + @tr("Check symbols");
                 clicked => { root.scan-umlauts(); }
             }
         }
 
-        if selected-asset >= 0 && selected-asset < inventory-is-safe.length && !inventory-is-safe[selected-asset]: Text {
-            text: @tr("⚠ Track infrastructure can be replaced only in the TSC editor!!!");
-            color: #f59e0b;
-            font-size: 12px;
-        }
         StandardTableView {
             current-row-changed(row) => {
                 root.row-selected(row);
@@ -695,7 +638,7 @@ export component AssetInventoryWindow inherits Window {
                     horizontal-stretch: 2,
                     sort-order: SortOrder.ascending
                 },
-                { title: @tr("Uses count"), min-width: 120px, horizontal-stretch: 0 },
+                { title: @tr("Uses count"), min-width: 175px, horizontal-stretch: 0 },
                 { title: @tr("Tiles"), min-width: 120px, horizontal-stretch: 1 },
             ];
             rows: inventory-rows;
@@ -703,25 +646,31 @@ export component AssetInventoryWindow inherits Window {
             sort-ascending(col) => { root.sort-ascending(col); }
             sort-descending(col) => { root.sort-descending(col); }
         }
-    }
-}
 
-export component IgnoreListWindow inherits Window {
-    title: @tr("Ignore-list of routes");
-    min-width: 400px;
-    min-height: 300px;
-
-    in property <[string]> ignored-routes;
-
-    VerticalBox {
-        ListView {
-            for r in ignored-routes: Text {
-                text: r;
+        HorizontalLayout {
+            spacing: Theme.gap;
+            Button {
+                text: @tr("Open in editor");
+                enabled: !filter-pending && selected-asset >= 0;
+                clicked => { root.open-in-editor(); }
+            }
+            Button {
+                text: @tr("Replace");
+                enabled: !filter-pending && selected-asset >= 0 && selected-asset < inventory-is-safe.length && inventory-is-safe[selected-asset];
+                clicked => { root.replace-inventory-asset(selected-asset); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: @tr("Delete");
+                enabled: !filter-pending && selected-asset >= 0 && selected-asset < inventory-can-delete.length && inventory-can-delete[selected-asset];
+                clicked => { root.delete-inventory-asset(selected-asset); }
             }
         }
 
-        Button {
-            text: @tr("Add selected to ignore-list");
+        if selected-asset >= 0 && selected-asset < inventory-is-safe.length && !inventory-is-safe[selected-asset]: Text {
+            text: @tr("⚠ Track infrastructure can be replaced only in the TSC editor.");
+            color: #f59e0b;
+            font-size: 12px;
         }
     }
 }
@@ -734,7 +683,7 @@ export struct IncompleteFolderItem {
     size_mb: string,
 }
 
-export component IncompleteFoldersWindow inherits Window {
+export component IncompleteFoldersWindow inherits AppWindow {
     title: @tr("Incomplete and corrupted routes");
     min-width: 850px;
     min-height: 520px;
@@ -799,8 +748,8 @@ export component IncompleteFoldersWindow inherits Window {
 
         Rectangle {
             vertical-stretch: 1;
-            background: #181b20;
-            border-color: #333333;
+            background: Theme.panel;
+            border-color: Theme.border;
             border-width: 1px;
             border-radius: 6px;
             clip: true;
@@ -820,7 +769,7 @@ export component IncompleteFoldersWindow inherits Window {
                 for item[i] in folders: Rectangle {
                     min-height: 78px;
                     preferred-height: 86px;
-                    background: i == selected-index ? #2c2d30 : (row_touch.has-hover ? #252932 : transparent);
+                    background: i == selected-index ? Theme.selected : (row_touch.has-hover ? #252932 : transparent);
                     border-color: i == selected-index ? #10b981 : (row_touch.has-hover ? #3d4452 : #2a2e37);
                     border-width: 1px;
                     border-radius: 6px;
@@ -906,54 +855,18 @@ export component IncompleteFoldersWindow inherits Window {
             padding: 4px;
             spacing: 6px;
 
-            Rectangle {
-                min-width: 150px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: (selected-index < 0) ? #262626 : (delete_selected_touch.pressed ? #7f1d1d : (delete_selected_touch.has-hover ? #991b1b : #dc2626));
-
-                delete_selected_touch := TouchArea {
-                    enabled: selected-index >= 0;
-                    clicked => {
-                        if (selected-index >= 0) {
-                            root.delete-selected(selected-index);
-                        }
-                    }
-                }
-
-                Text {
-                    text: @tr("Delete selected");
-                    color: (selected-index < 0) ? #666666 : #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            Button {
+                text: @tr("Delete selected");
+                enabled: selected-index >= 0;
+                clicked => { root.delete-selected(selected-index); }
             }
 
-            Rectangle {
-                min-width: 130px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: (folders.length == 0) ? #262626 : (delete_all_touch.pressed ? #7f1d1d : (delete_all_touch.has-hover ? #991b1b : #dc2626));
+            Rectangle { horizontal-stretch: 1; }
 
-                delete_all_touch := TouchArea {
-                    enabled: folders.length > 0;
-                    clicked => { root.delete-all(); }
-                }
-
-                Text {
-                    text: @tr("Delete all");
-                    color: (folders.length == 0) ? #666666 : #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
+            Button {
+                text: @tr("Delete all") + " (" + folders.length + ")…";
+                enabled: folders.length > 0;
+                clicked => { root.delete-all(); }
             }
 
             Button {
@@ -964,9 +877,10 @@ export component IncompleteFoldersWindow inherits Window {
     }
 }
 
-export component ScenarioWindow inherits Window {
+export component ScenarioWindow inherits AppWindow {
     title: scenario-title;
-    min-width: 1150px;
+    min-width: 960px;
+    preferred-width: 1150px;
     min-height: 560px;
 
     in property <string> scenario-title: "";
@@ -1004,7 +918,7 @@ export component ScenarioWindow inherits Window {
         spacing: 8px;
 
         Rectangle {
-            background: #1e1e1e;
+            background: Theme.panel;
             border-radius: 6px;
 
             VerticalBox {
@@ -1022,7 +936,7 @@ export component ScenarioWindow inherits Window {
 
                     Rectangle {
                         horizontal-stretch: 0;
-                        background: #22252a;
+                        background: Theme.header;
                         border-radius: 4px;
 
                         HorizontalLayout {
@@ -1040,7 +954,7 @@ export component ScenarioWindow inherits Window {
 
                     Rectangle {
                         horizontal-stretch: 0;
-                        background: #22252a;
+                        background: Theme.header;
                         border-radius: 4px;
 
                         HorizontalLayout {
@@ -1058,7 +972,7 @@ export component ScenarioWindow inherits Window {
 
                     Rectangle {
                         horizontal-stretch: 0;
-                        background: #22252a;
+                        background: Theme.header;
                         border-radius: 4px;
 
                         HorizontalLayout {
@@ -1076,7 +990,7 @@ export component ScenarioWindow inherits Window {
 
                     Rectangle {
                         horizontal-stretch: 0;
-                        background: #22252a;
+                        background: Theme.header;
                         border-radius: 4px;
 
                         HorizontalLayout {
@@ -1108,9 +1022,9 @@ export component ScenarioWindow inherits Window {
                 max-width: 295px;
                 horizontal-stretch: 0;
                 border-width: 1px;
-                border-color: #444444;
+                border-color: Theme.border;
                 border-radius: 4px;
-                background: #181818;
+                background: Theme.panel;
                 clip: true;
 
                 VerticalBox {
@@ -1127,7 +1041,7 @@ export component ScenarioWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for c[i] in consist-names: Rectangle {
-                            background: i == selected-consist ? #3a3a3a : transparent;
+                            background: i == selected-consist ? Theme.selected : transparent;
 
                             TouchArea {
                                 clicked => {
@@ -1150,12 +1064,12 @@ export component ScenarioWindow inherits Window {
                                     if consist-player[i]: Rectangle {
                                         width: 42px;
                                         height: 16px;
-                                        background: #1e3a5f;
+                                        background: Theme.selected;
                                         border-radius: 3px;
 
                                         Text {
                                             text: @tr("Player");
-                                            color: #93c5fd;
+                                            color: Theme.accent-text;
                                             font-size: 10px;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
@@ -1186,9 +1100,9 @@ export component ScenarioWindow inherits Window {
                 max-width: 295px;
                 horizontal-stretch: 0;
                 border-width: 1px;
-                border-color: #444444;
+                border-color: Theme.border;
                 border-radius: 4px;
-                background: #181818;
+                background: Theme.panel;
                 clip: true;
 
                 VerticalBox {
@@ -1205,7 +1119,7 @@ export component ScenarioWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for v[i] in vehicle-names: Rectangle {
-                            background: i == selected-vehicle ? #3a3a3a : transparent;
+                            background: i == selected-vehicle ? Theme.selected : transparent;
 
                             TouchArea {
                                 clicked => {
@@ -1236,9 +1150,9 @@ export component ScenarioWindow inherits Window {
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
                 border-width: 1px;
-                border-color: #444444;
+                border-color: Theme.border;
                 border-radius: 4px;
-                background: #181818;
+                background: Theme.panel;
                 clip: true;
 
                 VerticalLayout {
@@ -1270,7 +1184,7 @@ export component ScenarioWindow inherits Window {
                             Text {
                                 text: selected-vehicle-path;
                                 font-size: 11px;
-                                color: #4da3ff;
+                                color: Theme.accent-text;
                                 horizontal-alignment: TextHorizontalAlignment.left;
                                 vertical-alignment: TextVerticalAlignment.center;
                                 overflow: TextOverflow.elide;
@@ -1351,23 +1265,30 @@ export struct TileEntry {
     file_path: string,
 }
 
-export component MissingAssetsWindow inherits Window {
+export struct MissingRow {
+    path: string,
+    search-key: string,
+    directory: string,
+    file: string,
+    uses: int,
+    repair: string,
+    corrupted: bool,
+    kind: string,
+    replaceable: bool,
+    deletable: bool,
+}
+
+export component MissingAssetsWindow inherits AppWindow {
     title: @tr("Missing objects");
     min-width: 700px;
     min-height: 400px;
 
-    in property <[string]> missing-assets: [];
-    in property <[int]> missing-counts: [];
-    in property <[string]> missing-suggested-repairs: [];
-    in property <[bool]> missing-corrupted: [];
-    in property <[string]> missing-asset-types: [];
-    in property <[bool]> missing-is-safe: [];
-    in property <[string]> missing-asset-dirs: [];
-    in property <[string]> missing-asset-files: [];
+    in property <[MissingRow]> all-missing: [];
+    in property <[MissingRow]> missing-assets: [];
     in property <bool> can-repair-all: false;
-    property <bool> has_selection: selected-asset >= 0;
-    in-out property <bool> is_selected_asset_replaceable: has_selection && selected-asset < missing-is-safe.length && missing-is-safe[selected-asset];
-    property <bool> can_delete_selected: has_selection && selected-asset < missing-asset-types.length && (missing-asset-types[selected-asset] == "Scenery" || missing-asset-types[selected-asset] == "Loft");
+    property <bool> has_selection: selected-asset >= 0 && selected-asset < missing-assets.length;
+    property <bool> is_selected_asset_replaceable: has_selection && missing-assets[selected-asset].replaceable;
+    property <bool> can_delete_selected: has_selection && missing-assets[selected-asset].deletable;
     in-out property <string> missing-search-query: "";
     in-out property <[TileEntry]> active-tile-list: [];
     in property <string> active-tile-asset: "";
@@ -1396,9 +1317,9 @@ export component MissingAssetsWindow inherits Window {
                 vertical-alignment: center;
             }
 
-            search_input := LineEdit {
+            search_input := SearchField {
                 placeholder-text: @tr("Search by path or file");
-                width: 260px;
+                horizontal-stretch: 1;
                 text <=> missing-search-query;
                 edited(text) => { root.search-changed(text); }
             }
@@ -1424,9 +1345,19 @@ export component MissingAssetsWindow inherits Window {
                 }
             }
 
-            Rectangle {
-                horizontal-stretch: 1;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+            Button {
+                text: @tr("Copy all list") + " (" + all-missing.length + ")";
+                clicked => { copy-all-to-clipboard(); }
             }
+            if root.can-repair-all: Button {
+                text: @tr("Fix all broken paths");
+                clicked => { repair-all-corrupted(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
 
         Rectangle {
@@ -1434,12 +1365,12 @@ export component MissingAssetsWindow inherits Window {
 
             ListView {
                 for asset[i] in missing-assets: Rectangle {
-                    background: i == selected-asset ? #2c2d30 : (row_touch.has-hover ? #222326 : transparent);
+                    background: i == selected-asset ? Theme.selected : (row_touch.has-hover ? #222326 : transparent);
                     border-radius: 3px;
 
                     row_touch := TouchArea {
                         clicked => { selected-asset = i; root.inspect-tiles(i); }
-                        double-clicked => { replace-missing(i); }
+                        double-clicked => { if asset.replaceable { replace-missing(i); } }
                     }
 
                     HorizontalLayout {
@@ -1454,7 +1385,7 @@ export component MissingAssetsWindow inherits Window {
                             horizontal-stretch: 1;
 
                             Text {
-                                text: missing-asset-dirs[i];
+                                text: asset.directory;
                                 font-size: 12px;
                                 color: #94a3b8;
                                 vertical-alignment: TextVerticalAlignment.center;
@@ -1464,7 +1395,7 @@ export component MissingAssetsWindow inherits Window {
                             }
 
                             Text {
-                                text: missing-asset-files[i];
+                                text: asset.file;
                                 font-size: 12px;
                                 font-weight: 600;
                                 color: #f1f5f9;
@@ -1474,8 +1405,8 @@ export component MissingAssetsWindow inherits Window {
                             }
                         }
 
-                        if missing-asset-types.length > i: Rectangle {
-                            background: missing-asset-types[i] == @tr("Scenery") ? #1f3a2f : (missing-asset-types[i] == @tr("Loft") ? #1f2f3a : (missing-asset-types[i] == @tr("Road") ? #2f1f3a : (missing-asset-types[i] == @tr("Track infrastructure") ? #3a1f1f : (missing-asset-types[i] == @tr("Track rules") ? #3a1f1f : #2a2a2a))));
+                        Rectangle {
+                            background: asset.kind == @tr("Scenery") ? #1f3a2f : (asset.kind == @tr("Loft") ? #1f2f3a : (asset.kind == @tr("Road") ? #2f1f3a : (asset.kind == @tr("Track infrastructure") ? #3a1f1f : (asset.kind == @tr("Track rules") ? #3a1f1f : #2a2a2a))));
                             border-radius: 3px;
                             height: 20px;
                             min-width: 70px;
@@ -1485,7 +1416,7 @@ export component MissingAssetsWindow inherits Window {
                                 padding-right: 6px;
 
                                 Text {
-                                    text: missing-asset-types[i];
+                                    text: asset.kind;
                                     color: #e2e8f0;
                                     font-size: 12px;
                                     font-weight: 600;
@@ -1494,7 +1425,7 @@ export component MissingAssetsWindow inherits Window {
                             }
                         }
 
-                        if missing-corrupted[i]: Rectangle {
+                        if asset.corrupted: Rectangle {
                             background: #d97706;
                             border-radius: 3px;
                             height: 20px;
@@ -1514,7 +1445,7 @@ export component MissingAssetsWindow inherits Window {
                         }
 
                         Rectangle {
-                            background: #25282e;
+                            background: Theme.header;
                             border-radius: 3px;
                             height: 22px;
 
@@ -1523,7 +1454,7 @@ export component MissingAssetsWindow inherits Window {
                                 padding-right: 6px;
 
                                 Text {
-                                    text: missing-counts[i];
+                                    text: asset.uses;
                                     font-size: 11px;
                                     color: #94a3b8;
                                     font-weight: 600;
@@ -1532,8 +1463,8 @@ export component MissingAssetsWindow inherits Window {
                             }
                         }
 
-                        if missing-corrupted[i] && missing-suggested-repairs[i] != "": Text {
-                            text: "-> / {missing-suggested-repairs[i]}";
+                        if asset.corrupted && asset.repair != "": Text {
+                            text: "→ " + asset.repair;
                             font-size: 11px;
                             color: #fbbf24;
                             vertical-alignment: center;
@@ -1549,7 +1480,7 @@ export component MissingAssetsWindow inherits Window {
                             background: copy_touch.has-hover ? #3b4252 : #262930;
 
                             copy_touch := TouchArea {
-                                clicked => { copy-to-clipboard(asset); }
+                                clicked => { copy-to-clipboard(asset.path); }
                             }
 
                             Rectangle {
@@ -1582,8 +1513,8 @@ export component MissingAssetsWindow inherits Window {
         }
 
         if active-tile-list.length > 0: Rectangle {
-            background: #181a20;
-            border-color: #333333;
+            background: Theme.panel;
+            border-color: Theme.border;
             border-width: 1px;
             border-radius: 4px;
             clip: true;
@@ -1671,98 +1602,28 @@ export component MissingAssetsWindow inherits Window {
             spacing: 6px;
 
             Button {
-                text: @tr("Copy all list");
-                clicked => { copy-all-to-clipboard(); }
+                text: @tr("Replace");
+                enabled: root.is_selected_asset_replaceable;
+                clicked => { replace-missing(selected-asset); }
             }
-
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-
-            Rectangle {
-                min-width: 210px;
-                preferred-width: 210px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: (!root.can_delete_selected) ? #262626 : (delete_touch.pressed ? #b91c1c : (delete_touch.has-hover ? #dc2626 : #b91c1c));
-
-                delete_touch := TouchArea {
-                    enabled: root.can_delete_selected;
-                    clicked => {
-                        if (root.can_delete_selected) {
-                            root.delete-from-route(selected-asset);
-                        }
-                    }
-                }
-
-                Text {
-                    text: @tr("Delete from route");
-                    color: (!root.can_delete_selected) ? #666666 : #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            if root.can-repair-all: Rectangle {
-                min-width: 210px;
-                preferred-width: 210px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: repair_all_touch.pressed ? #047857 : (repair_all_touch.has-hover ? #10b981 : #059669);
-
-                repair_all_touch := TouchArea {
-                    enabled: root.can-repair-all;
-                    clicked => { repair-all-corrupted(); }
-                }
-
-                Text {
-                    text: @tr("Fix all broken paths");
-                    color: #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-
-            Rectangle {
-                min-width: 140px;
-                preferred-width: 140px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: (!root.has_selection || !root.is_selected_asset_replaceable) ? #262626 : (replace_touch.pressed ? #047857 : (replace_touch.has-hover ? #10b981 : #059669));
-
-                replace_touch := TouchArea {
-                    enabled: root.has_selection && root.is_selected_asset_replaceable;
-                    clicked => {
-                        if (root.has_selection && root.is_selected_asset_replaceable) {
-                            replace-missing(selected-asset);
-                        }
-                    }
-                }
-
-                Text {
-                    text: @tr("Replace");
-                    color: (!root.has_selection || !root.is_selected_asset_replaceable) ? #666666 : #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: @tr("Delete from route");
+                enabled: root.can_delete_selected;
+                clicked => { root.delete-from-route(selected-asset); }
             }
         }
     }
 }
 
-export component RoutePropertiesWarningWindow inherits Window {
+export component RoutePropertiesWarningWindow inherits AppWindow {
     title: @tr("RouteProperties.xml warning");
     min-width: 600px;
     min-height: 300px;
 
     in property <[string]> warnings: [];
     callback close-warning();
+    callback copy-warnings();
 
     VerticalBox {
         padding: 6px;
@@ -1834,6 +1695,10 @@ export component RoutePropertiesWarningWindow inherits Window {
         }
 
         HorizontalLayout {
+            Button {
+                text: @tr("MissingAssetsWindow" => "Copy all list");
+                clicked => { root.copy-warnings(); }
+            }
             Rectangle {
                 horizontal-stretch: 1;
             }
@@ -1846,7 +1711,7 @@ export component RoutePropertiesWarningWindow inherits Window {
     }
 }
 
-export component ApAssetPickerWindow inherits Window {
+export component ApAssetPickerWindow inherits AppWindow {
     title: @tr("Asset selection from archive");
     min-width: 620px;
     min-height: 420px;
@@ -1873,15 +1738,20 @@ export component ApAssetPickerWindow inherits Window {
             font-weight: 700;
         }
 
-        LineEdit {
+        SearchField {
             placeholder-text: @tr("Search");
+            enabled: !root.extracting;
+            accepted => {
+                if filtered-entries.length == 1 { select-entry(0); }
+                if selected-index >= 0 { confirm-selection(); }
+            }
             text <=> search-query;
             edited => { search-changed(search-query); }
         }
 
         Rectangle {
-            background: #181818;
-            border-color: #333333;
+            background: Theme.panel;
+            border-color: Theme.border;
             border-width: 1px;
             border-radius: 4px;
             clip: true;
@@ -1889,7 +1759,7 @@ export component ApAssetPickerWindow inherits Window {
 
             ListView {
                 for entry[i] in filtered-entries: Rectangle {
-                    background: i == selected-index ? #2c2d30 : (row_touch.has-hover ? #222326 : transparent);
+                    background: i == selected-index ? Theme.selected : (row_touch.has-hover ? #222326 : transparent);
 
                     row_touch := TouchArea {
                         clicked => { select-entry(i); }
@@ -1920,6 +1790,11 @@ export component ApAssetPickerWindow inherits Window {
                 horizontal-stretch: 1;
             }
 
+            Text {
+                text: @tr("MainWindow" => "{} found", filtered-entries.length);
+                color: Theme.muted;
+                vertical-alignment: center;
+            }
             if root.extracting: Text {
                 text: @tr("Extracting...");
                 color: #fbbf24;
@@ -1932,35 +1807,59 @@ export component ApAssetPickerWindow inherits Window {
                 clicked => { cancel(); }
             }
 
-            Rectangle {
-                min-width: 100px;
-                preferred-width: 120px;
-                preferred-height: 32px;
-                border-radius: 4px;
-                background: pick_touch.pressed ? #047857 : (pick_touch.has-hover ? #10b981 : #059669);
-
-                pick_touch := TouchArea {
-                    enabled: !root.extracting;
-                    clicked => { confirm-selection(); }
-                }
-
-                Text {
-                    text: @tr("Select");
-                    color: #ffffff;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            Button {
+                primary: true;
+                enabled: !root.extracting && selected-index >= 0 && selected-index < filtered-entries.length;
+                text: @tr("Select");
+                clicked => { confirm-selection(); }
             }
         }
     }
 }
 
-export component SettingsWindow inherits Window {
+component SettingsSection inherits HorizontalLayout {
+    in property <string> title;
+    spacing: 12px;
+    height: 22px;
+    cross-axis-alignment: center;
+    Text {
+        text: root.title;
+        font-size: 15px;
+        font-weight: 600;
+        color: Theme.accent-text;
+    }
+    Rectangle { height: 1px; background: Theme.border; horizontal-stretch: 1; }
+}
+
+component SettingsPath inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> path;
+    callback edited();
+    callback accepted();
+    callback browse();
+    spacing: 4px;
+    Text { text: root.label; color: Theme.muted; font-size: 13px; }
+    HorizontalLayout {
+        spacing: Theme.gap;
+        LineEdit {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text <=> root.path;
+            edited(value) => { root.edited(); }
+            accepted => { root.accepted(); }
+        }
+        Button {
+            min-width: 96px;
+            text: @tr("SettingsWindow" => "Review");
+            clicked => { root.browse(); }
+        }
+    }
+}
+
+export component SettingsWindow inherits AppWindow {
     title: @tr("Settings");
-    min-width: 400px;
-    min-height: 230px;
+    min-width: 520px;
+    min-height: 384px;
 
     in-out property <int> serz-process-limit: 8;
     in property <int> serz-process-limit-max: 16;
@@ -1968,219 +1867,92 @@ export component SettingsWindow inherits Window {
     in-out property <int> serz-process-limit-index: 0;
     in-out property <string> locoswap-path: "";
     in-out property <string> game-path: "";
-    max-height: 230px;
-    max-width: 400px;
-    preferred-height: 230px;
-    preferred-width: 400px;
+    preferred-height: 384px;
+    preferred-width: 650px;
     in-out property <bool> route-thumbnails-enabled: true;
     in-out property <bool> route-scan-on-hdd: false;
     in-out property <bool> hide-quick-drive-free-roam: false;
-    in-out property <[string]> language-options: ["ru", "en", "de"];
+    in property <[string]> language-options: [];
     in-out property <int> language-index: 0;
 
-    callback save-settings();
     callback settings-changed();
+    callback path-edited();
     callback pick-locoswap();
     callback pick-game();
     callback serz-preset-selected(int);
-    callback language-selected(string);
+    callback language-selected(int);
 
-    VerticalBox {
-        HorizontalBox {
-            alignment: LayoutAlignment.start;
-            cross-axis-alignment: CrossAxisAlignment.center;
-            padding: 0px;
-
-            Text {
-                min-width: 0px;
-                overflow: TextOverflow.elide;
-                text: @tr("CPU threads:");
-                vertical-alignment: TextVerticalAlignment.center;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+        alignment: start;
+        VerticalLayout {
+            spacing: 8px;
+            SettingsSection { title: @tr("Paths"); }
+            SettingsPath {
+                label: @tr("Game root folder:");
+                path <=> root.game-path;
+                browse => { root.pick-game(); }
+                edited => { root.path-edited(); }
+                accepted => { root.settings-changed(); }
             }
+            SettingsPath {
+                label: @tr("LocoSwap path:");
+                path <=> root.locoswap-path;
+                browse => { root.pick-locoswap(); }
+                edited => { root.path-edited(); }
+                accepted => { root.settings-changed(); }
+            }
+        }
 
-            ComboBox {
-                width: 100px;
-                model: serz-presets;
-                current-index <=> serz-process-limit-index;
-                selected(text) => {
-                    root.serz-preset-selected(self.current-index)
+        VerticalLayout {
+            spacing: Theme.gap;
+            SettingsSection { title: @tr("Scanning"); }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                cross-axis-alignment: center;
+                Text { text: @tr("CPU threads:"); width: 150px; }
+                ComboBox {
+                    width: 126px;
+                    model: root.serz-presets;
+                    current-index <=> root.serz-process-limit-index;
+                    selected(text) => { root.serz-preset-selected(self.current-index); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                CheckBox {
+                    text: @tr("Game installed on HDD");
+                    checked <=> root.route-scan-on-hdd;
+                    toggled => { root.settings-changed(); }
                 }
             }
         }
 
-        HorizontalBox {
-            alignment: LayoutAlignment.stretch;
-            cross-axis-alignment: CrossAxisAlignment.center;
-            min-height: 20px;
-            padding: 0px;
-            spacing: 8px;
-
-            Text {
-                line-height-factor: 0;
-                min-height: 20px;
-                overflow: TextOverflow.elide;
-                text: @tr("LocoSwap path:");
-                vertical-alignment: TextVerticalAlignment.center;
-                wrap: TextWrap.word-wrap;
-            }
-
-            LineEdit {
-                font-family: "";
-                font-italic: false;
-                font-size: 0px;
-                horizontal-alignment: TextHorizontalAlignment.left;
-                min-height: 20px;
-                text <=> locoswap-path;
-                edited(text) => { root.settings-changed(); }
-            }
-
-            Button {
-                icon-size: 15px;
-                min-height: 20px;
-                text: @tr("Review");
-                clicked => { pick-locoswap(); }
-            }
-        }
-
-        HorizontalBox {
-            alignment: LayoutAlignment.stretch;
-            cross-axis-alignment: CrossAxisAlignment.center;
-            min-height: 20px;
-            padding: 0px;
-            spacing: 8px;
-
-            Text {
-                line-height-factor: 0;
-                min-height: 20px;
-                overflow: TextOverflow.elide;
-                text: @tr("Game root folder:");
-                vertical-alignment: TextVerticalAlignment.center;
-                wrap: TextWrap.word-wrap;
-            }
-
-            LineEdit {
-                font-family: "";
-                font-italic: false;
-                font-size: 0px;
-                horizontal-alignment: TextHorizontalAlignment.left;
-                min-height: 20px;
-                text <=> game-path;
-                edited(text) => { root.settings-changed(); }
-            }
-
-            Button {
-                icon-size: 15px;
-                min-height: 20px;
-                text: @tr("Review");
-                clicked => { pick-game(); }
-            }
-        }
-
-        CheckBox {
-            min-height: 20px;
-            text: @tr("Route icons");
-            checked <=> route-thumbnails-enabled;
-            toggled => { root.settings-changed(); }
-        }
-
-        CheckBox {
-            min-height: 20px;
-            text: @tr("Game installed on HDD");
-            checked <=> route-scan-on-hdd;
-            toggled => { root.settings-changed(); }
-        }
-
-        CheckBox {
-            min-height: 20px;
-            text: @tr("Hide Quick-Drive and Free-Roam scenario types");
-            checked <=> hide-quick-drive-free-roam;
-            toggled => { root.settings-changed(); }
-        }
-
-        HorizontalBox {
-            alignment: LayoutAlignment.start;
-            cross-axis-alignment: CrossAxisAlignment.center;
-            padding: 0px;
-
-            Text {
-                min-width: 0px;
-                overflow: TextOverflow.elide;
-                text: @tr("UI Language:");
-                vertical-alignment: TextVerticalAlignment.center;
-            }
-
-            ComboBox {
-                width: 100px;
-                model: language-options;
-                current-index <=> language-index;
-                selected(text) => {
-                    root.language-selected(text)
+        VerticalLayout {
+            spacing: Theme.gap;
+            SettingsSection { title: @tr("Interface"); }
+            HorizontalLayout {
+                spacing: Theme.gap;
+                cross-axis-alignment: center;
+                Text { text: @tr("UI Language:"); width: 150px; }
+                ComboBox {
+                    width: 126px;
+                    model: root.language-options;
+                    current-index <=> root.language-index;
+                    selected(text) => { root.language-selected(self.current-index); }
                 }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            CheckBox {
+                text: @tr("Route icons");
+                checked <=> root.route-thumbnails-enabled;
+                toggled => { root.settings-changed(); }
+            }
+            CheckBox {
+                text: @tr("Hide Quick-Drive and Free-Roam scenario types");
+                checked <=> root.hide-quick-drive-free-roam;
+                toggled => { root.settings-changed(); }
             }
         }
-    }
-}
-
-component FilterBadge inherits Rectangle {
-    in property <int> count: 0;
-    in property <bool> is_active: false;
-
-    background: is_active ? #047857 : #374151;
-    border-radius: 9px;
-    height: 18px;
-    min-width: 18px;
-    horizontal-stretch: 0;
-
-    HorizontalLayout {
-        padding-left: 5px;
-        padding-right: 5px;
-        alignment: center;
-
-        Text {
-            text: root.count;
-            font-size: 11px;
-            font-weight: 600;
-            color: #f3f4f6;
-            vertical-alignment: center;
-            horizontal-alignment: center;
-        }
-    }
-}
-
-component FilterTabButton inherits Rectangle {
-    in property <string> text;
-    in property <int> count: 0;
-    in property <bool> active: false;
-    callback clicked();
-
-    background: active ? #10b981 : #252932;
-    border-radius: 6px;
-    height: 32px;
-    horizontal-stretch: 1;
-
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 6px;
-        alignment: center;
-
-        Text {
-            text: root.text;
-            font-size: 12px;
-            font-weight: root.active ? 600 : 400;
-            color: root.active ? #ffffff : #d1d5db;
-            vertical-alignment: center;
-        }
-
-        FilterBadge {
-            count: root.count;
-            is_active: root.active;
-        }
-    }
-
-    TouchArea {
-        clicked => { root.clicked(); }
-        mouse-cursor: pointer;
     }
 }
 
@@ -2204,27 +1976,55 @@ component ColumnSplitter inherits Rectangle {
     }
 }
 
-export component FolderAuditorWindow inherits Window {
+export component FolderAuditorWindow inherits AppWindow {
     title: @tr("Asset folder check");
     min-width: 900px;
     min-height: 620px;
 
-    property <bool> show-type-column: root.current-filter == AuditorFilter.all;
+    property <bool> missing-filter: root.current-filter == AuditorFilter.missing || root.current-filter == AuditorFilter.geometry
+        || root.current-filter == AuditorFilter.texture || root.current-filter == AuditorFilter.animation
+        || root.current-filter == AuditorFilter.sound || root.current-filter == AuditorFilter.script
+        || root.current-filter == AuditorFilter.child-blueprint;
+    property <bool> show-type-column: root.current-filter == AuditorFilter.all || root.current-filter == AuditorFilter.missing;
+    property <bool> show-reason: root.current-filter != AuditorFilter.unused && root.current-filter != AuditorFilter.used && root.current-filter != AuditorFilter.external;
+    in-out property <bool> stats-expanded: false;
+    in-out property <bool> links-expanded: false;
+    in property <bool> can-edit: false;
+    in property <bool> can-reveal: false;
+    in property <string> selected-path;
+    in property <string> selected-reason;
+    in property <string> technical-error;
+    in-out property <bool> details-expanded: false;
+    callback edit-source();
+    callback copy-source();
+    in property <int> count-missing;
+    in property <int> count-used;
+    in property <int> count-external;
+    in property <int> count-dynamic;
+    in property <int> count-possible;
+    in property <int> count-unchecked;
+    in property <int> count-blueprints;
+    in property <int> count-animation;
+    property <[AuditorFilter]> statuses: [AuditorFilter.all, AuditorFilter.missing, AuditorFilter.unused,
+        AuditorFilter.possible, AuditorFilter.unchecked, AuditorFilter.used, AuditorFilter.external, AuditorFilter.dynamic, AuditorFilter.blueprints];
+    property <[AuditorFilter]> types: [AuditorFilter.missing, AuditorFilter.geometry, AuditorFilter.texture,
+        AuditorFilter.animation, AuditorFilter.sound, AuditorFilter.script, AuditorFilter.child-blueprint];
 
     in-out property <string> folder-path: "";
+    in-out property <bool> deep-scan: false;
     in-out property <AuditorFilter> current-filter: AuditorFilter.all;
     in-out property <int> selected-row-index: -1;
 
     in-out property <bool> is-selected-texture: false;
     in-out property <bool> has-missing-file-selected: false;
     in-out property <[RefLinkItem]> incoming-refs: [];
-    in-out property <string> incoming-refs-note: "";
 
     in-out property <length> col-kind-width: 140px;
     in-out property <length> col-missing-width: 380px;
     in-out property <int> sort-col: 2;
     in-out property <bool> sort-ascending: true;
     in property <float> scan-progress: 0.0;
+    in property <string> scan-stats;
     in property <string> scan-status-text: @tr("Ready for check");
     in-out property <bool> is-scanning: false;
     in-out property <bool> is-scan-completed: false;
@@ -2267,6 +2067,12 @@ export component FolderAuditorWindow inherits Window {
                 enabled: !root.is-scanning;
             }
 
+            CheckBox {
+                text: @tr("Deep scan (all Assets)");
+                checked <=> root.deep-scan;
+                enabled: !root.is-scanning;
+            }
+
             Button {
                 text: @tr("Review");
                 enabled: !root.is-scanning;
@@ -2293,129 +2099,83 @@ export component FolderAuditorWindow inherits Window {
                     x: 0px;
                     width: max(0px, root.scan-progress * parent.width);
                     height: 100%;
-                    background: #3b82f6;
+                    background: Theme.accent;
                 }
             }
             Text {
                 text: root.scan-status-text;
                 font-size: 12px;
-                color: root.is-scanning ? #60a5fa : #9ca3af;
+                color: root.is-scanning ? Theme.accent-text : #9ca3af;
+            }
+            if !root.is-scanning && root.is-scan-completed && !root.is-duplicates-mode && root.stats-expanded && root.scan-stats != "": Text {
+                text: root.scan-stats;
+                font-size: 12px;
+                color: #b7c5d6;
+                wrap: word-wrap;
             }
         }
 
         if !root.is-scanning && root.is-scan-completed: HorizontalBox {
-            spacing: 6px;
+            spacing: 8px;
             padding: 0px;
             vertical-stretch: 0;
 
-            if root.count-all > 0: HorizontalLayout {
-                spacing: 6px;
-
-                FilterTabButton {
-                    text: @tr("All");
-                    count: root.count-all;
-                    active: root.current-filter == AuditorFilter.all;
-                    clicked => {
-                        root.selected-row-index = -1;
-                        root.current-filter = AuditorFilter.all;
-                        root.filter-changed(AuditorFilter.all);
-                    }
-                }
-
-                if root.count-geometry > 0: FilterTabButton {
-                    text: @tr("Geometry");
-                    count: root.count-geometry;
-                    active: root.current-filter == AuditorFilter.geometry;
-                    clicked => {
-                        root.selected-row-index = -1;
-                        root.current-filter = AuditorFilter.geometry;
-                        root.filter-changed(AuditorFilter.geometry);
-                    }
-                }
-
-                if root.count-textures > 0: FilterTabButton {
-                    text: @tr("Textures");
-                    count: root.count-textures;
-                    active: root.current-filter == AuditorFilter.texture;
-                    clicked => {
-                        root.selected-row-index = -1;
-                        root.current-filter = AuditorFilter.texture;
-                        root.filter-changed(AuditorFilter.texture);
-                    }
-                }
-
-                if root.count-scripts > 0: FilterTabButton {
-                    text: @tr("Scripts");
-                    count: root.count-scripts;
-                    active: root.current-filter == AuditorFilter.script;
-                    clicked => {
-                        root.selected-row-index = -1;
-                        root.current-filter = AuditorFilter.script;
-                        root.filter-changed(AuditorFilter.script);
-                    }
-                }
-
-                if root.count-sounds > 0: FilterTabButton {
-                    text: @tr("Sounds");
-                    count: root.count-sounds;
-                    active: root.current-filter == AuditorFilter.sound;
-                    clicked => {
-                        root.selected-row-index = -1;
-                        root.current-filter = AuditorFilter.sound;
-                        root.filter-changed(AuditorFilter.sound);
-                    }
-                }
-
-                if root.count-children > 0: FilterTabButton {
-                    text: @tr("Child objects");
-                    count: root.count-children;
-                    active: root.current-filter == AuditorFilter.child-blueprint;
-                    clicked => {
-                        root.selected-row-index = -1;
-                        root.current-filter = AuditorFilter.child-blueprint;
-                        root.filter-changed(AuditorFilter.child-blueprint);
-                    }
-                }
-
-                if root.count-dead > 0: FilterTabButton {
-                    text: @tr("Unused");
-                    count: root.count-dead;
-                    active: root.current-filter == AuditorFilter.unused;
-                    clicked => {
-                        root.selected-row-index = -1;
-                        root.current-filter = AuditorFilter.unused;
-                        root.filter-changed(AuditorFilter.unused);
-                    }
-                }
+            if !root.is-duplicates-mode: ComboBox {
+                width: 210px;
+                model: [
+                    @tr("All") + "  (" + root.count-all + ")",
+                    @tr("Missing") + "  (" + root.count-missing + ")",
+                    @tr("Unused") + "  (" + root.count-dead + ")",
+                    @tr("Uncertain") + "  (" + root.count-possible + ")",
+                    @tr("Analysis errors") + "  (" + root.count-unchecked + ")",
+                    @tr("Used") + "  (" + root.count-used + ")",
+                    @tr("External") + "  (" + root.count-external + ")",
+                    @tr("Dynamic") + "  (" + root.count-dynamic + ")",
+                    @tr("Blueprint types") + "  (" + root.count-blueprints + ")"
+                ];
+                current-index: root.current-filter == AuditorFilter.all ? 0
+                    : root.current-filter == AuditorFilter.unused ? 2
+                    : root.current-filter == AuditorFilter.possible ? 3
+                    : root.current-filter == AuditorFilter.unchecked ? 4
+                    : root.current-filter == AuditorFilter.used ? 5
+                    : root.current-filter == AuditorFilter.external ? 6
+                    : root.current-filter == AuditorFilter.dynamic ? 7
+                    : root.current-filter == AuditorFilter.blueprints ? 8 : 1;
+                selected(value) => { root.filter-changed(root.statuses[self.current-index]); }
             }
 
-            if root.count-all == 0: Rectangle {
-                width: 8px;
+            if !root.is-duplicates-mode && root.missing-filter: ComboBox {
+                width: 192px;
+                model: [
+                    @tr("All types"),
+                    @tr("Geometry") + "  (" + root.count-geometry + ")",
+                    @tr("Textures") + "  (" + root.count-textures + ")",
+                    @tr("Animations") + "  (" + root.count-animation + ")",
+                    @tr("Sounds") + "  (" + root.count-sounds + ")",
+                    @tr("Scripts") + "  (" + root.count-scripts + ")",
+                    @tr("Child objects") + "  (" + root.count-children + ")"
+                ];
+                current-index: root.current-filter == AuditorFilter.geometry ? 1
+                    : root.current-filter == AuditorFilter.texture ? 2
+                    : root.current-filter == AuditorFilter.animation ? 3
+                    : root.current-filter == AuditorFilter.sound ? 4
+                    : root.current-filter == AuditorFilter.script ? 5
+                    : root.current-filter == AuditorFilter.child-blueprint ? 6 : 0;
+                selected(value) => { root.filter-changed(root.types[self.current-index]); }
             }
-
-            Rectangle {
-                horizontal-stretch: 1;
+            Rectangle { horizontal-stretch: 1; }
+            if !root.is-duplicates-mode && root.scan-stats != "": Button {
+                text: root.stats-expanded ? @tr("Hide statistics") : @tr("Statistics");
+                clicked => { root.stats-expanded = !root.stats-expanded; }
             }
-
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: end;
-
-                Button {
-                    text: root.is-duplicates-mode ? @tr("Open duplicates") : @tr("Geo hardlinks");
-                    enabled: !root.is-scanning && root.is-scan-completed && root.folder-path != "";
-                    clicked => { root.open-geo-hardlinks(root.folder-path); }
-                    min-width: 150px;
-                    preferred-height: 32px;
-                }
-
-                Button {
-                    text: @tr("Full graph");
-                    enabled: !root.is-scanning && root.is-scan-completed && !root.is-duplicates-mode;
-                    clicked => { root.open-full-graph(); }
-                    min-width: 170px;
-                    preferred-height: 32px;
-                }
+            Button {
+                text: root.is-duplicates-mode ? @tr("Open duplicates") : @tr("Geo hardlinks");
+                enabled: root.folder-path != "";
+                clicked => { root.open-geo-hardlinks(root.folder-path); }
+            }
+            if !root.is-duplicates-mode: Button {
+                text: @tr("Full graph");
+                clicked => { root.open-full-graph(); }
             }
         }
 
@@ -2444,9 +2204,9 @@ export component FolderAuditorWindow inherits Window {
                 }
             }
 
-            if root.current-filter != AuditorFilter.unused: HorizontalLayout {
+            if root.show-reason: HorizontalLayout {
                 Text {
-                    text: sort-col == 1 ? (sort-ascending ? @tr("Missing file ↑") : @tr("Missing file ↓")) : @tr("Missing file");
+                    text: root.current-filter == AuditorFilter.blueprints ? @tr("Blueprint type") : sort-col == 1 ? (sort-ascending ? @tr("Missing file / reason ↑") : @tr("Missing file / reason ↓")) : @tr("Missing file / reason");
                     width: root.col-missing-width;
                     horizontal-alignment: left;
                     vertical-alignment: center;
@@ -2480,19 +2240,19 @@ export component FolderAuditorWindow inherits Window {
         }
 
         Rectangle {
-            background: #181b20;
+            background: Theme.panel;
             border-radius: 6px;
             border-width: 1px;
             border-color: #282c34;
             vertical-stretch: 1;
 
-            if root.filtered-rows.length == 0: VerticalBox {
+            if !root.is-scanning && root.filtered-rows.length == 0: VerticalBox {
                 alignment: center;
 
                 Text {
                     text: root.is-duplicates-mode
                         ? @tr("Duplicate search mode: results are shown in the duplicate manager window")
-                        : @tr("No problems found");
+                        : !root.is-scan-completed ? @tr("Select a folder to start") : @tr("No matching files");
                     color: #6b7280;
                     font-size: 14px;
                     horizontal-alignment: center;
@@ -2501,7 +2261,7 @@ export component FolderAuditorWindow inherits Window {
 
             ListView {
                 for item[idx] in root.filtered-rows: Rectangle {
-                    background: idx == root.selected-row-index ? #2b313c : (Math.mod(idx, 2) == 0 ? #181b20 : #1c2026);
+                    background: idx == root.selected-row-index ? Theme.selected : (Math.mod(idx, 2) == 0 ? Theme.panel : #1c2026);
                     height: 28px;
 
                     HorizontalLayout {
@@ -2514,7 +2274,7 @@ export component FolderAuditorWindow inherits Window {
                                 width: root.col-kind-width;
                                 horizontal-alignment: left;
                                 vertical-alignment: center;
-                                color: item.is_dead ? #eab308 : #ef4444;
+                                color: item.is_dead ? #eab308 : item.is_issue ? #fca5a5 : #b7c5d6;
                                 overflow: elide;
                             }
 
@@ -2523,7 +2283,7 @@ export component FolderAuditorWindow inherits Window {
                             }
                         }
 
-                        if root.current-filter != AuditorFilter.unused: HorizontalLayout {
+                        if root.show-reason: HorizontalLayout {
                             Text {
                                 text: item.expected_path;
                                 width: root.col-missing-width;
@@ -2547,7 +2307,7 @@ export component FolderAuditorWindow inherits Window {
                                 horizontal-stretch: 1;
                                 horizontal-alignment: left;
                                 vertical-alignment: center;
-                                color: item.is_dead ? #8b93a1 : #6b7280;
+                                color: idx == root.selected-row-index ? #d1fae5 : #9ca3af;
                                 overflow: elide;
                             }
 
@@ -2577,30 +2337,41 @@ export component FolderAuditorWindow inherits Window {
             }
         }
 
-        if root.selected-row-index >= 0: VerticalBox {
+        if root.selected-row-index >= 0 && !root.is-scanning: VerticalBox {
             padding: 0px;
-            spacing: 8px;
+            spacing: 6px;
             vertical-stretch: 0;
-
-            VerticalBox {
-                padding: 0px;
-                spacing: 2px;
-                vertical-stretch: 0;
-                alignment: start;
-
+            if root.selected-reason != "": HorizontalLayout {
+                spacing: 8px;
                 Text {
-                    text: @tr("Incoming links:");
-                    font-size: 11px;
-                    color: #9ca3af;
+                    text: root.selected-reason;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    color: #e5e7eb;
+                    font-size: 13px;
                 }
-
-                if root.incoming-refs.length == 0: Text {
-                    text: root.incoming-refs-note;
-                    font-size: 11px;
-                    color: #6b7280;
-                    overflow: elide;
+                Button {
+                    text: root.details-expanded ? @tr("Hide details") : @tr("Technical details");
+                    clicked => { root.details-expanded = !root.details-expanded; }
                 }
+            }
+            if root.details-expanded && root.technical-error != "": TextEdit {
+                text: root.technical-error;
+                read-only: true;
+                height: 66px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.selected-path;
+                font-size: 12px;
+                color: #b7c5d6;
+                overflow: elide;
+            }
 
+            if root.links-expanded: VerticalBox {
+                padding: 0px;
+                vertical-stretch: 0;
                 if root.incoming-refs.length > 0: Rectangle {
                     height: min(110px, root.incoming-refs.length * 24px);
                     vertical-stretch: 0;
@@ -2612,7 +2383,7 @@ export component FolderAuditorWindow inherits Window {
                     ListView {
                         for ref-item[idx] in root.incoming-refs: Rectangle {
                             height: 24px;
-                            background: Math.mod(idx, 2) == 0 ? #14171c : #181b20;
+                            background: Math.mod(idx, 2) == 0 ? #14171c : Theme.panel;
 
                             HorizontalLayout {
                                 padding-left: 8px;
@@ -2624,7 +2395,7 @@ export component FolderAuditorWindow inherits Window {
                                     horizontal-alignment: left;
                                     vertical-alignment: center;
                                     font-size: 11px;
-                                    color: #93c5fd;
+                                    color: Theme.accent-text;
                                     overflow: elide;
                                 }
                             }
@@ -2642,25 +2413,41 @@ export component FolderAuditorWindow inherits Window {
                 padding: 0px;
                 spacing: 8px;
 
+                alignment: start;
+                if root.can-edit: Button {
+                    text: @tr("Open in editor");
+                    clicked => { root.edit-source(); }
+                }
+                Button {
+                    text: root.can-reveal ? @tr("Show in Explorer") : @tr("Open parent folder");
+                    clicked => { root.open-reference(root.selected-path); }
+                }
+                Button {
+                    text: @tr("Copy path");
+                    clicked => { root.copy-source(); }
+                }
                 if root.has-missing-file-selected: Button {
-                    text: @tr("Open folder of missing file");
-                    enabled: !root.is-scanning;
+                    text: @tr("Target folder");
                     clicked => { root.open-missing-target-folder(root.selected-row-index); }
                 }
                 if root.is-selected-texture: Button {
                     text: @tr("View texture");
-                    enabled: !root.is-scanning;
                     clicked => { root.preview-texture(root.selected-row-index); }
                 }
                 Button {
                     text: @tr("Dependency graph");
-                    enabled: !root.is-scanning;
                     clicked => { root.show-graph-clicked(); }
+                }
+                if root.incoming-refs.length > 0: Button {
+                    text: @tr("Links") + " (" + root.incoming-refs.length + ")";
+                    primary: root.links-expanded;
+                    clicked => { root.links-expanded = !root.links-expanded; }
                 }
             }
         }
 
-        Text {
+        if root.editor-status != "": Text {
+            overflow: elide;
             text: root.editor-status;
             color: #a1a1aa;
             font-size: 12px;

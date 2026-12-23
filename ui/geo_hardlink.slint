@@ -1,3 +1,4 @@
+import { Theme, AppWindow } from "theme.slint";
 import {
     VerticalBox,
     HorizontalBox,
@@ -25,7 +26,7 @@ export struct GeoHardlinkEntryItem {
     is_linked: bool,
 }
 
-export component GeoHardlinkWindow inherits Window {
+export component GeoHardlinkWindow inherits AppWindow {
     title: @tr("Geometry Hardlink Manager");
     min-width: 980px;
     min-height: 600px;
@@ -88,7 +89,7 @@ export component GeoHardlinkWindow inherits Window {
             }
 
             Rectangle {
-                background: groups.length > 0 ? #1e3a5f : #1f3a2f;
+                background: groups.length > 0 ? Theme.selected : #1f3a2f;
                 border-radius: 4px;
                 min-width: 32px;
                 height: 22px;
@@ -99,7 +100,7 @@ export component GeoHardlinkWindow inherits Window {
 
                     Text {
                         text: groups.length;
-                        color: groups.length > 0 ? #93c5fd : #34d399;
+                        color: groups.length > 0 ? Theme.accent-text : #34d399;
                         font-size: 11px;
                         font-weight: 700;
                         horizontal-alignment: center;
@@ -148,7 +149,7 @@ export component GeoHardlinkWindow inherits Window {
             }
 
             Button {
-                text: @tr("Select all");
+                text: @tr("Select all") + " (" + root.groups.length + ")";
                 enabled: groups.length > 0 && !is-scanning && !is-applying;
                 clicked => { root.select-all-groups(true); }
             }
@@ -174,7 +175,7 @@ export component GeoHardlinkWindow inherits Window {
                     x: 0px;
                     width: max(0px, root.scan-progress * parent.width);
                     height: 100%;
-                    background: #3b82f6;
+                    background: Theme.accent;
                     border-radius: 2px;
                 }
             }
@@ -182,7 +183,7 @@ export component GeoHardlinkWindow inherits Window {
             Text {
                 text: root.scan-status-text;
                 font-size: 12px;
-                color: #60a5fa;
+                color: Theme.accent-text;
                 vertical-alignment: center;
             }
         }
@@ -197,8 +198,8 @@ export component GeoHardlinkWindow inherits Window {
                 min-width: 370px;
                 preferred-width: 420px;
                 horizontal-stretch: 1;
-                background: #181b20;
-                border-color: #333333;
+                background: Theme.panel;
+                border-color: Theme.border;
                 border-width: 1px;
                 border-radius: 6px;
                 clip: true;
@@ -206,7 +207,7 @@ export component GeoHardlinkWindow inherits Window {
                 VerticalLayout {
                     Rectangle {
                         height: 28px;
-                        background: #22252a;
+                        background: Theme.header;
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -258,7 +259,7 @@ export component GeoHardlinkWindow inherits Window {
                         vertical-stretch: 1;
                         for g[i] in groups: Rectangle {
                             height: 28px;
-                            background: i == selected-group ? #2b313c : (Math.mod(i, 2) == 0 ? #181b20 : #1c2026);
+                            background: i == selected-group ? Theme.selected : (Math.mod(i, 2) == 0 ? Theme.panel : #1c2026);
 
                             HorizontalLayout {
                                 padding-left: 8px;
@@ -300,12 +301,12 @@ export component GeoHardlinkWindow inherits Window {
                                             Text {
                                                 text: g.reclaimable_text;
                                                 font-size: 11px;
-                                                color: #93c5fd;
+                                                color: Theme.accent-text;
                                                 vertical-alignment: center;
                                             }
 
                                             Rectangle {
-                                                background: #1e3a5f;
+                                                background: Theme.selected;
                                                 border-radius: 3px;
                                                 height: 20px;
                                                 min-width: 28px;
@@ -319,7 +320,7 @@ export component GeoHardlinkWindow inherits Window {
                                                         text: "×" + g.duplicates_count;
                                                         font-size: 11px;
                                                         font-weight: 700;
-                                                        color: #bfdbfe;
+                                                        color: Theme.accent-text;
                                                         vertical-alignment: center;
                                                         horizontal-alignment: center;
                                                     }
@@ -337,8 +338,8 @@ export component GeoHardlinkWindow inherits Window {
             // Правая колонка: эталон и дубликаты в выбранной группе
             Rectangle {
                 horizontal-stretch: 2;
-                background: #181b20;
-                border-color: #333333;
+                background: Theme.panel;
+                border-color: Theme.border;
                 border-width: 1px;
                 border-radius: 6px;
                 clip: true;
@@ -346,7 +347,7 @@ export component GeoHardlinkWindow inherits Window {
                 VerticalLayout {
                     Rectangle {
                         height: 28px;
-                        background: #22252a;
+                        background: Theme.header;
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -390,7 +391,7 @@ export component GeoHardlinkWindow inherits Window {
                         vertical-stretch: 1;
                         for item[i] in entries: Rectangle {
                             height: 28px;
-                            background: i == selected-entry ? #2b313c : (Math.mod(i, 2) == 0 ? #181b20 : #1c2026);
+                            background: i == selected-entry ? Theme.selected : (Math.mod(i, 2) == 0 ? Theme.panel : #1c2026);
 
                             TouchArea {
                                 clicked => {
@@ -421,7 +422,7 @@ export component GeoHardlinkWindow inherits Window {
                                     Rectangle {
                                         background: item.is_canonical
                                             ? #1f3a2f
-                                            : (item.is_linked ? #1e3a5f : #2a2e37);
+                                            : (item.is_linked ? Theme.selected : #2a2e37);
                                         border-radius: 3px;
                                         height: 20px;
                                         width: 110px;
@@ -435,7 +436,7 @@ export component GeoHardlinkWindow inherits Window {
                                             font-weight: 600;
                                             color: item.is_canonical
                                                 ? #6ee7b7
-                                                : (item.is_linked ? #93c5fd : #94a3b8);
+                                                : (item.is_linked ? Theme.accent-text : #94a3b8);
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
                                         }

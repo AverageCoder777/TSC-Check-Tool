@@ -45,7 +45,7 @@ pub(crate) enum RouteScanItem {
 #[derive(Debug)]
 pub(crate) struct CheckResult {
     pub(crate) missing_assets: Vec<MissingAsset>,
-    pub(crate) asset_inventory: Vec<ReferencedAsset>,
+    pub(crate) asset_inventory: std::sync::Arc<Vec<ReferencedAsset>>,
     pub(crate) umlaut_assets: Vec<UmlautAsset>,
     pub(crate) conversion_errors: Vec<String>,
     pub(crate) structure_issues: Vec<String>,
@@ -63,6 +63,7 @@ pub(crate) struct MissingAsset {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ReferencedAsset {
+    pub(crate) usage_count: usize,
     pub(crate) path: String,
     pub(crate) uses: Vec<AssetUse>,
     pub(crate) missing: bool,

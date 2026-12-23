@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelExt, ModelRc, VecModel, Weak};
 
 use crate::ApAssetPickerWindow;
 use crate::app::app_controller::{CheckerApp, LogLevel};
@@ -16,7 +16,8 @@ pub struct ApPickerState {
     pub archive_path: PathBuf,
     pub missing: domain::MissingAsset,
     pub rw_path: String,
-    pub entries: Vec<String>,
+    pub result_revision: u64,
+    pub search_keys: Vec<String>,
 }
 
 pub struct ApPickerController {
@@ -49,40 +50,27 @@ impl ApPickerController {
         let state = self.state.clone();
         let handle = self.weak.clone();
         self.window.on_search_changed(move |query| {
-            let trimmed = query.trim();
-            let filtered: Vec<SharedString> = state
-                .lock()
-                .ok()
-                .and_then(|guard| {
-                    let s = guard.as_ref()?;
-                    let entries = if trimmed.is_empty() {
-                        s.entries
-                            .iter()
-                            .map(|e| SharedString::from(e.as_str()))
-                            .collect()
-                    } else if trimmed.is_ascii() {
-                        let needle = trimmed.as_bytes();
-                        s.entries
-                            .iter()
-                            .filter(|e| contains_ignore_ascii_case(e.as_bytes(), needle))
-                            .map(|e| SharedString::from(e.as_str()))
-                            .collect()
-                    } else {
-                        let q = trimmed.to_lowercase();
-                        s.entries
-                            .iter()
-                            .filter(|e| e.to_lowercase().contains(&q))
-                            .map(|e| SharedString::from(e.as_str()))
-                            .collect()
-                    };
-                    Some(entries)
-                })
-                .unwrap_or_default();
-
-            if let Some(pw) = handle.upgrade() {
-                pw.set_filtered_entries(ModelRc::new(VecModel::from(filtered)));
-                pw.set_selected_index(-1); // Сброс выбора при изменении выборки
-            }
+            let Some(pw) = handle.upgrade() else { return };
+            let query = query.trim().to_lowercase();
+            let entries = pw.get_entries();
+            let model = if query.is_empty() {
+                entries
+            } else {
+                let Ok(guard) = state.lock() else { return };
+                let Some(s) = guard.as_ref() else { return };
+                let indices: Vec<_> = s
+                    .search_keys
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, key)| key.contains(&query))
+                    .map(|(i, _)| i)
+                    .collect();
+                ModelRc::new(
+                    VecModel::from(indices).map(move |i| entries.row_data(i).unwrap_or_default()),
+                )
+            };
+            pw.set_filtered_entries(model);
+            pw.set_selected_index(-1);
         });
     }
 
@@ -127,13 +115,23 @@ impl ApPickerController {
             else {
                 return;
             };
-            let Some((archive_path, missing, rw_path)) = state.lock().ok().and_then(|guard| {
-                let s = guard.as_ref()?;
-                Some((s.archive_path.clone(), s.missing.clone(), s.rw_path.clone()))
-            }) else {
+            let Some((archive_path, missing, rw_path, revision)) =
+                state.lock().ok().and_then(|guard| {
+                    let s = guard.as_ref()?;
+                    Some((
+                        s.archive_path.clone(),
+                        s.missing.clone(),
+                        s.rw_path.clone(),
+                        s.result_revision,
+                    ))
+                })
+            else {
                 return;
             };
 
+            if !app.lock().is_ok_and(|a| a.result_revision == revision) {
+                return;
+            }
             pw.set_extracting(true);
             let handle_t = handle.clone();
             let app_t = app.clone();
@@ -147,7 +145,9 @@ impl ApPickerController {
                             .strip_prefix(&assets_path)
                             .map(|p| p.to_string_lossy().replace('\\', "/"))
                             .unwrap_or_else(|_| entry.replace('\\', "/"));
-                        if let Ok(mut app) = app_t.lock() {
+                        if let Ok(mut app) = app_t.lock()
+                            && app.result_revision == revision
+                        {
                             app.start_asset_replacement(
                                 missing,
                                 target_file_path,
@@ -183,15 +183,6 @@ impl ApPickerController {
             });
         });
     }
-}
-
-fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 fn strip_path_prefix_ignore_ascii_case<'a>(path: &'a str, segment: &str) -> Option<&'a str> {

@@ -584,21 +584,9 @@ where
     structure_issues.extend(archive_errors);
 
     report_progress(&crate::gettext!("Checking for umlauts..."));
-    let inventory_seed: Vec<_> = asset_uses
-        .iter()
-        .map(|(path, uses)| {
-            let display_path = asset_names
-                .get(path)
-                .cloned()
-                .unwrap_or_else(|| path.clone());
-            let path_search = display_path.to_lowercase();
-            ReferencedAsset {
-                path: display_path,
-                uses: uses.clone(),
-                missing: false,
-                path_search,
-            }
-        })
+    let inventory_seed: Vec<&str> = asset_uses
+        .keys()
+        .map(|path| asset_names.get(path).unwrap_or(path).as_str())
         .collect();
     let (umlaut_assets, umlaut_errors) =
         scan_umlaut_assets(&inventory_seed, assets_path, max_concurrent_serz)?;
@@ -647,7 +635,7 @@ where
 
     Ok(CheckResult {
         missing_assets,
-        asset_inventory,
+        asset_inventory: asset_inventory.into(),
         umlaut_assets,
         conversion_errors,
         structure_issues,
@@ -998,6 +986,7 @@ pub(crate) fn resolve_missing_and_corrupted(
         }
         let path_search = display_path.to_lowercase();
         asset_inventory.push(ReferencedAsset {
+            usage_count: uses.iter().map(|u| u.count as usize).sum(),
             path: display_path,
             uses,
             missing: is_missing,

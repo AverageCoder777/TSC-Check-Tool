@@ -51,3 +51,17 @@ fn normalize_explorer_path(path: &Path) -> String {
     let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
     stripped.replace('/', "\\")
 }
+
+/// GUI builds never allocate a console. Reuse an existing one for CLI output
+/// (notably --register-shell) and diagnostics when launched from a terminal.
+#[cfg(windows)]
+pub(crate) fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: this documented sentinel takes no pointers. Explorer normally
+    // has no console, in which case failure is expected and harmless.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS); }
+}

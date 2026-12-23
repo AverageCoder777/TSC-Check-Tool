@@ -14,6 +14,12 @@ msgstr ""
 "n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);\n"
 "X-Generator: Poedit 3.10\n"
 
+msgid "Only part of this file could be decoded. Restore the missing data and remove the INCOMPLETE comment before saving. Saving will replace the entire file."
+msgstr "Удалось прочитать только часть файла. Восстановите недостающие данные и удалите комментарий INCOMPLETE перед сохранением. При сохранении будет заменён весь файл."
+
+msgid "Cannot read SERZ: {}\n\nOpen the damaged XML for manual repair? Check the marked closing tags, save your changes and close the editor to retry conversion. The original will be backed up before replacement."
+msgstr "Не удалось прочитать SERZ: {}\n\nОткрыть повреждённый XML для ручного исправления? Проверьте отмеченные закрывающие теги, сохраните изменения и закройте редактор для повторной конвертации. Перед заменой будет создана резервная копия оригинала."
+
 #: ui\app.slint:63
 msgctxt "MainWindow"
 msgid "TSC Check Tool"
@@ -162,8 +168,8 @@ msgstr "Проверить символы"
 
 #: ui\app.slint:624
 msgctxt "AssetInventoryWindow"
-msgid "⚠ Track infrastructure can be replaced only in the TSC editor!!!"
-msgstr "⚠ Путевая инфраструктура меняется только в редакторе TSC!!!"
+msgid "⚠ Track infrastructure can be replaced only in the TSC editor."
+msgstr "⚠ Путевая инфраструктура меняется только в редакторе TSC."
 
 #: ui\app.slint:634
 msgctxt "AssetInventoryWindow"
@@ -423,7 +429,7 @@ msgstr "Папка с игрой:"
 #: ui\app.slint:2022
 msgctxt "SettingsWindow"
 msgid "Route icons"
-msgstr "Иконки маршрутов"
+msgstr "Показывать обложки маршрутов"
 
 #: ui\app.slint:2029
 msgctxt "SettingsWindow"
@@ -433,7 +439,7 @@ msgstr "Игра установлена на HDD"
 #: ui\app.slint:2036
 msgctxt "SettingsWindow"
 msgid "Hide Quick-Drive and Free-Roam scenario types"
-msgstr "Спрятать сценарии быстрой и свободной игры"
+msgstr "Скрывать сценарии быстрой и свободной игры"
 
 #: ui\app.slint:2049
 msgctxt "SettingsWindow"
@@ -2616,3 +2622,597 @@ msgstr "Хэширование файлов: {} / {}..."
 #: src/assets/geo_hardlink_controller.rs
 msgid "Scan completed."
 msgstr "Поиск завершён."
+
+msgctxt "MainWindow"
+msgid "Editor duplicates"
+msgstr "Дубликаты"
+
+msgctxt "MainWindow"
+msgid "Editor duplicates ({})"
+msgstr "Дубликаты ({})"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor DisplayName duplicates"
+msgstr "Дубликаты имён в редакторе"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor duplicates — {}"
+msgstr "Дубликаты в редакторе — {}"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor duplicates"
+msgstr "Дубликаты в редакторе"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Scanning..."
+msgstr "Поиск…"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Rescan"
+msgstr "Повторить поиск"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Search by DisplayName or blueprint path..."
+msgstr "Поиск по имени или пути к файлу…"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Asset Block only (Scenery)"
+msgstr "Только объекты Scenery"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Same category only"
+msgstr "В одной категории"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Game lang:"
+msgstr "Язык игры"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Conflicting DisplayName"
+msgstr "Совпадающие имена"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Count"
+msgstr "Кол-во"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Scanning Blueprints.pak..."
+msgstr "Проверка Blueprints.pak…"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "No DisplayName duplicates found"
+msgstr "Совпадающих имён нет"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Provider\\Product & Blueprint"
+msgstr "Поставщик, продукт и файл"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Category"
+msgstr "Категория"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Source"
+msgstr "Источник"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Select a DisplayName on the left to inspect conflicting blueprints"
+msgstr "Выберите имя слева, чтобы увидеть файлы"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Disk"
+msgstr "Диск"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Open in explorer"
+msgstr "Открыть в проводнике"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Edit .bin in VS Code"
+msgstr "Открыть .bin в VS Code"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Close"
+msgstr "Закрыть"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlink Manager"
+msgstr "Жёсткие ссылки на файлы геометрии"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlinks — {}"
+msgstr "Жёсткие ссылки — {}"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate Files — {}"
+msgstr "Дубликаты файлов — {}"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlinks"
+msgstr "Жёсткие ссылки"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate Files"
+msgstr "Дубликаты файлов"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Choose folder..."
+msgstr "Выбрать папку…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Scanning..."
+msgstr "Поиск…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Rescan"
+msgstr "Повторить поиск"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Search by file name, path, or SHA-256 hash..."
+msgstr "Имя файла, путь или SHA-256…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "*.GeoPcDx only"
+msgstr "Только *.GeoPcDx"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Select all"
+msgstr "Выбрать видимые"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Unselect all"
+msgstr "Снять с видимых"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Identical file group"
+msgstr "Группа файлов"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Savings"
+msgstr "Экономия"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Dupes"
+msgstr "Копии"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Hashing files and searching for duplicates..."
+msgstr "Вычисление хешей и поиск дубликатов…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "No identical files found"
+msgstr "Одинаковые файлы не найдены"
+
+msgctxt "GeoHardlinkWindow"
+msgid "File path"
+msgstr "Путь к файлу"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Role / Status"
+msgstr "Роль и статус"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Select a file group on the left to inspect duplicate paths"
+msgstr "Выберите группу слева, чтобы увидеть пути к файлам"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Source"
+msgstr "Источник"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Hardlinked"
+msgstr "Связан"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate"
+msgstr "Копия"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Open in explorer"
+msgstr "Открыть в проводнике"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Set as source file"
+msgstr "Назначить источником"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Selected: {} groups ({})"
+msgstr "Групп выбрано — {} ({})"
+
+msgctxt "GeoHardlinkWindow"
+msgid "No groups selected"
+msgstr "Нет выбранных групп"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Linking files..."
+msgstr "Создание ссылок…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Link selected ({})"
+msgstr "Создать ссылки ({})"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Close"
+msgstr "Закрыть"
+
+msgctxt "SettingsWindow"
+msgid "Paths"
+msgstr "Пути"
+
+msgctxt "SettingsWindow"
+msgid "Scanning"
+msgstr "Сканирование"
+
+msgctxt "SettingsWindow"
+msgid "Interface"
+msgstr "Интерфейс"
+
+msgctxt "FolderAuditorWindow"
+msgid "Deep scan (all Assets)"
+msgstr "Глубокая проверка всех Assets"
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing"
+msgstr "Отсутствуют"
+
+msgctxt "FolderAuditorWindow"
+msgid "Used"
+msgstr "Используются"
+
+msgctxt "FolderAuditorWindow"
+msgid "External"
+msgstr "Внешние"
+
+msgctxt "FolderAuditorWindow"
+msgid "Dynamic"
+msgstr "Динамические"
+
+msgctxt "FolderAuditorWindow"
+msgid "Uncertain"
+msgstr "Под вопросом"
+
+msgctxt "FolderAuditorWindow"
+msgid "Analysis errors"
+msgstr "Ошибки анализа"
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing file / reason"
+msgstr "Отсутствует / причина"
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing file / reason ↑"
+msgstr "Отсутствует / причина ↑"
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing file / reason ↓"
+msgstr "Отсутствует / причина ↓"
+
+msgid "Select deep scan to audit Assets. Quick mode opens duplicate search."
+msgstr "Включите глубокую проверку для аудита Assets. Быстрый режим откроет поиск дубликатов."
+
+msgid "Read or decode failed"
+msgstr "Ошибка чтения или разбора файла"
+
+msgid "Referenced from another product"
+msgstr "Ссылка из другого продукта"
+
+msgid "Reachable from a blueprint"
+msgstr "Используется объектом .bin"
+
+msgid "Script string or prefix"
+msgstr "Имя или префикс найден в скрипте"
+
+msgid "Runtime family, archive override or dynamic dependency"
+msgstr "Динамическое семейство, замена из архива или зависимость"
+
+msgid "Incomplete index: see analysis errors"
+msgstr "Индекс неполный, см. ошибки анализа"
+
+msgid "Script in product; runtime use unresolved"
+msgstr "В продукте есть скрипт, использование не установлено"
+
+msgid "Quick scan: external references unchecked"
+msgstr "Быстрый режим, внешние ссылки не проверены"
+
+msgid "No reference found in indexed Assets"
+msgstr "В индексе Assets ссылок нет"
+
+msgid "Used"
+msgstr "Используется"
+
+msgid "Dynamic"
+msgstr "Динамический"
+
+msgid "Uncertain"
+msgstr "Под вопросом"
+
+msgid "External"
+msgstr "Внешний"
+
+msgid "Unused"
+msgstr "Не используется"
+
+msgid "Total {} s   Walk {} s   Index {} s   Graph {} s   Hash {} s   Process peak {} MiB"
+msgstr "Всего {} с   Обход {} с   Индекс {} с   Граф {} с   Хеш {} с   Пик памяти процесса {} МиБ"
+
+msgid "Worker time (s): loose {}   AP {}   resolution {}   Index {} MiB   Write errors {}"
+msgstr "Сумма по потокам (с)   Файлы {}   AP {}   Поиск ссылок {}   Индекс {} МиБ   Ошибок записи {}"
+
+msgid "Sources cached {}   Parsed {}   Reused graph rows {}   Repeated lookups {}"
+msgstr "Из кеша {}   Разобрано {}   Из графа {}   Повторных поисков с кешем {}"
+
+msgctxt "FolderAuditorWindow"
+msgid "All types"
+msgstr "Все типы"
+
+msgctxt "FolderAuditorWindow"
+msgid "Animations"
+msgstr "Анимации"
+
+msgctxt "FolderAuditorWindow"
+msgid "Statistics"
+msgstr "Статистика"
+
+msgctxt "FolderAuditorWindow"
+msgid "Hide statistics"
+msgstr "Скрыть статистику"
+
+msgctxt "FolderAuditorWindow"
+msgid "Open in editor"
+msgstr "Открыть в редакторе"
+
+msgctxt "FolderAuditorWindow"
+msgid "Show in Explorer"
+msgstr "Показать в Проводнике"
+
+msgctxt "FolderAuditorWindow"
+msgid "Open parent folder"
+msgstr "Открыть папку"
+
+msgctxt "FolderAuditorWindow"
+msgid "Copy path"
+msgstr "Копировать путь"
+
+msgctxt "FolderAuditorWindow"
+msgid "Target folder"
+msgstr "Папка назначения"
+
+msgctxt "FolderAuditorWindow"
+msgid "Links"
+msgstr "Ссылки"
+
+msgctxt "FolderAuditorWindow"
+msgid "Select a folder to start"
+msgstr "Выберите папку для проверки"
+
+msgctxt "FolderAuditorWindow"
+msgid "No matching files"
+msgstr "Нет файлов по этому фильтру"
+
+msgid "Path copied"
+msgstr "Путь скопирован"
+
+msgid "File not found"
+msgstr "Файл не найден"
+
+msgid "Opening editor…"
+msgstr "Открытие редактора…"
+
+msgctxt "FolderAuditorWindow"
+msgid "Geo hardlinks"
+msgstr "Дубликаты геометрии"
+
+msgctxt "FolderAuditorWindow"
+msgid "Open duplicates"
+msgstr "Дубликаты"
+
+msgid "Texture"
+msgstr "Текстура"
+
+msgid "Animation"
+msgstr "Анимация"
+
+msgid "Child object"
+msgstr "Дочерний объект"
+
+msgid "Sound"
+msgstr "Звук"
+
+msgid "Geometry"
+msgstr "Геометрия"
+
+msgid "Script"
+msgstr "Скрипт"
+
+msgid "The source changed during inspection. Reopen it to check again."
+msgstr "Файл изменился после проверки. Откройте его заново."
+
+msgid "Backup verification failed."
+msgstr "Не удалось проверить резервную копию."
+
+msgid "\n… and {} more"
+msgstr "\n… ещё {}"
+
+msgid "{}\n\nClosing tag corrections: {}\n{}\n\nThe full structure and rebuilt SERZ passed validation.\n\nYes — create a .bak backup, replace this file and open the corrected XML.\nNo — open the original XML for manual repair.\nCancel — leave the file unchanged."
+msgstr "{}\n\nИсправлений закрывающих тегов: {}\n{}\n\nСтруктура файла и пересобранный SERZ прошли проверку.\n\nДа — создать копию .bak, заменить файл и открыть исправленный XML.\nНет — открыть исходный XML для ручного исправления.\nОтмена — оставить файл без изменений."
+
+msgid "Repair SERZ file?"
+msgstr "Исправить файл SERZ?"
+
+msgid "SERZ file repaired"
+msgstr "Файл SERZ исправлен"
+
+msgid "Backup: {}\nRun the audit again to refresh the results."
+msgstr "Резервная копия: {}\nЗапустите проверку повторно, чтобы обновить результаты."
+
+msgid "Automatic repair unavailable: {}"
+msgstr "Автоматическое исправление недоступно: {}"
+
+msgid "rear coupling point"
+msgstr "точка задней сцепки"
+
+msgid "front coupling point"
+msgstr "точка передней сцепки"
+
+msgid "vehicle in a consist"
+msgstr "единица подвижного состава"
+
+msgid "consist fragment"
+msgstr "фрагмент состава"
+
+msgid "primary texture set"
+msgstr "основной набор текстур"
+
+msgid "object reference"
+msgstr "ссылка на объект"
+
+msgid "provider and product"
+msgstr "поставщик и продукт"
+
+msgid "animated scenery"
+msgstr "анимированный объект"
+
+msgid "animated procedural scenery"
+msgstr "анимированный процедурный объект"
+
+msgid "list item"
+msgstr "элемент списка"
+
+msgid "Wrong closing tag"
+msgstr "Неверный закрывающий тег"
+
+msgid "Expected the end of “{}”, but the file closes “{}”."
+msgstr "Ожидалось закрытие раздела «{}», но в файле закрыт раздел «{}»."
+
+msgid "Missing closing tag"
+msgstr "Отсутствует закрывающий тег"
+
+msgid "The file ends before the section is closed."
+msgstr "Файл закончился до закрытия раздела."
+
+msgid "File ends unexpectedly"
+msgstr "Файл неожиданно обрывается"
+
+msgid "There are too few bytes to read the next value. Check the original file or restore a backup."
+msgstr "Для чтения следующего значения не хватает данных. Сверьте файл с оригиналом или восстановите его из копии."
+
+msgid "Empty file"
+msgstr "Пустой файл"
+
+msgid "The file contains no data. Restore it from the original package."
+msgstr "В файле нет данных. Восстановите его из исходного дополнения."
+
+msgid "No root element in XML"
+msgstr "В XML нет корневого элемента"
+
+msgid "The XML contains no top-level element describing the object."
+msgstr "В XML отсутствует основной элемент, который содержит описание объекта."
+
+msgid "Unknown SERZ instruction"
+msgstr "Неизвестная команда SERZ"
+
+msgid "The reader does not recognize this record. The format may be unsupported."
+msgstr "Программа не распознала запись. Возможно, этот вариант формата пока не поддерживается."
+
+msgid "Invalid internal reference"
+msgstr "Некорректная внутренняя ссылка"
+
+msgid "The file refers to a string or record that has not been defined."
+msgstr "Файл ссылается на строку или запись, которая ещё не определена."
+
+msgid "Unsupported SERZ version"
+msgstr "Версия SERZ не поддерживается"
+
+msgid "This version of the binary format cannot be read."
+msgstr "Программа не умеет читать эту версию бинарного формата."
+
+msgid "Invalid file header"
+msgstr "Некорректный заголовок файла"
+
+msgid "The beginning of the file does not match the SERZ format."
+msgstr "Начало файла не соответствует формату SERZ."
+
+msgid "Invalid text encoding"
+msgstr "Неверная кодировка текста"
+
+msgid "A text value cannot be decoded as UTF-8."
+msgstr "Одну из строк не удалось прочитать в кодировке UTF-8."
+
+msgid "Extra data after the object"
+msgstr "Лишние данные после объекта"
+
+msgid "The object is complete, but there are unread bytes at the end of the file."
+msgstr "Описание объекта закончилось, но в файле остались непрочитанные данные."
+
+msgid "Too many nested sections"
+msgstr "Слишком много вложенных разделов"
+
+msgid "The object exceeds the depth limit of the reader."
+msgstr "Глубина вложенности объекта превышает предел, который поддерживает программа."
+
+msgid "Invalid XML structure"
+msgstr "Нарушена структура XML"
+
+msgid "The XML reader could not parse the document. Check the line and column in the details."
+msgstr "Не удалось разобрать XML. Строка и столбец указаны в технических подробностях."
+
+msgid "File access denied"
+msgstr "Нет доступа к файлу"
+
+msgid "Check permissions and whether another program has locked the file."
+msgstr "Проверьте права доступа и не заблокирован ли файл другой программой."
+
+msgid "Cannot read archive"
+msgstr "Не удалось прочитать архив"
+
+msgid "Check that the archive is accessible and complete."
+msgstr "Проверьте доступность и целостность архива."
+
+msgid "Script could not be analyzed"
+msgstr "Не удалось разобрать скрипт"
+
+msgid "No readable resource names were found. This does not prove that the script is damaged."
+msgstr "В скрипте не найдены читаемые имена ресурсов. Сам скрипт может быть исправен."
+
+msgid "Check the file location and see the technical details for the original error."
+msgstr "Проверьте расположение файла. Исходное сообщение доступно в технических подробностях."
+
+msgctxt "FolderAuditorWindow"
+msgid "Hide details"
+msgstr "Скрыть подробности"
+
+msgctxt "FolderAuditorWindow"
+msgid "Technical details"
+msgstr "Технические подробности"
+
+msgctxt "FolderAuditorWindow"
+msgid "Blueprint types"
+msgstr "Типы объектов BIN"
+
+msgctxt "FolderAuditorWindow"
+msgid "Blueprint type"
+msgstr "Тип объекта"
+
+msgid "Blueprint type"
+msgstr "Тип объекта"
+
+msgid "Conflicting blueprint types"
+msgstr "Конфликт типов объекта"
+
+msgid "The class and file structure disagree ({}). Automatic repair is disabled. Compare this file with the original."
+msgstr "Класс объекта и структура файла расходятся ({}). Автоисправление отключено. Сравните файл с оригиналом."
+
+msgid "Invalid blueprint container"
+msgstr "Ошибка контейнера объекта"
+
+msgid "Expected one object in cBlueprintLoader/Blueprint. Check the original file."
+msgstr "В cBlueprintLoader/Blueprint должен быть один объект. Сверьтесь с оригиналом."
+
+msgid "Conflicting tags <{}> and </{}>. Neither tag can be chosen safely."
+msgstr "Теги <{}> и </{}> расходятся. Нельзя надёжно определить, какой из них верный."
+
+msgid "Cannot verify the object type ({})."
+msgstr "Не удалось подтвердить тип объекта ({})."
+
+msgid "Unknown BIN object type."
+msgstr "Неизвестный тип объекта BIN."

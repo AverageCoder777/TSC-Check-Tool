@@ -7,7 +7,7 @@ use crate::common::serz::{SerzNode, encode_to_vec};
 
 #[derive(Default)]
 pub(crate) struct FileTransaction {
-    records: Vec<(PathBuf, PathBuf)>,
+    records: Vec<(PathBuf, Option<PathBuf>)>,
     committed: bool,
 }
 
@@ -17,6 +17,10 @@ impl FileTransaction {
     }
 
     pub(crate) fn record(&mut self, original: PathBuf, backup: PathBuf) {
+        self.record_route(original, Some(backup));
+    }
+
+    pub(crate) fn record_route(&mut self, original: PathBuf, backup: Option<PathBuf>) {
         self.records.push((original, backup));
     }
 
@@ -24,25 +28,34 @@ impl FileTransaction {
         self.committed = true;
     }
 
-    pub(crate) fn rollback(&mut self) {
+    pub(crate) fn rollback(&mut self) -> Result<(), String> {
         if self.committed {
-            return;
+            return Ok(());
         }
+        let mut errors = Vec::new();
         for (original, backup) in self.records.iter().rev() {
-            if backup.exists() {
-                if original.exists() {
-                    let _ = fs::remove_file(original);
-                }
-                let _ = fs::rename(backup, original);
+            let result = match backup {
+                Some(path) => fs::rename(path, original),
+                None => fs::remove_file(original),
+            };
+            if let Err(e) = result {
+                errors.push(format!("{} ({backup:?}): {e}", original.display()));
             }
         }
         self.committed = true;
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(", "))
+        }
     }
 }
 
 impl Drop for FileTransaction {
     fn drop(&mut self) {
-        self.rollback();
+        if let Err(e) = self.rollback() {
+            eprintln!("Rollback failed: {e}");
+        }
     }
 }
 
@@ -165,31 +178,48 @@ pub fn install_route_file(
         fs::create_dir_all(parent)
             .map_err(|error| format!("Failed to create folder {}: {error}", parent.display()))?;
     }
-    let backup = if target.exists() {
-        let backup_path = next_backup_path(&target)?;
-        fs::copy(&target, &backup_path).map_err(|error| {
-            format!("Failed to create backup{}: {error}", backup_path.display())
+    // A loose override created after the scan must never be replaced with stale archive data.
+    tempfile::NamedTempFile::new_in(target.parent().ok_or("Missing route folder")?)
+        .and_then(|mut staged| {
+            std::io::copy(&mut fs::File::open(converted_path)?, staged.as_file_mut())?;
+            staged.persist_noclobber(&target).map_err(|e| e.error)
+        })
+        .map_err(|e| {
+            format!(
+                "Cannot install {}: {e}. Refresh the route scan.",
+                target.display()
+            )
         })?;
-        println!("[Backup] Backup created: {}", backup_path.display());
-        Some(backup_path)
-    } else {
-        None
-    };
-    if let Err(error) = fs::copy(converted_path, &target) {
-        if let Some(backup_path) = &backup {
-            return match fs::copy(backup_path, &target) {
-                Ok(_) => Err(format!(
-                    "Failed to write {}: {error}. Original restored.",
-                    target.display()
-                )),
-                Err(restore_error) => Err(format!(
-                    "Failed to write {}: {error}. Failed to restore original for {}: {restore_error}",
-                    target.display(),
-                    backup_path.display()
-                )),
-            };
-        }
-        return Err(format!("Failed to write {}: {error}", target.display()));
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rollback_restores_original_and_removes_new_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.bin");
+        let backup = dir.path().join("original.bak");
+        let loose = dir.path().join("override.bin");
+        fs::write(&original, b"new").unwrap();
+        fs::write(&backup, b"old").unwrap();
+        fs::write(&loose, b"new").unwrap();
+        let mut tx = FileTransaction::new();
+        tx.record(original.clone(), backup);
+        tx.record_route(loose.clone(), None);
+        tx.rollback().unwrap();
+        assert_eq!(fs::read(original).unwrap(), b"old");
+        assert!(!loose.exists());
     }
-    Ok(backup)
+    #[test]
+    fn rollback_reports_missing_backup_without_removing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("tile.bin");
+        fs::write(&target, b"keep").unwrap();
+        let mut tx = FileTransaction::new();
+        tx.record(target.clone(), dir.path().join("missing"));
+        assert!(tx.rollback().is_err());
+        assert_eq!(fs::read(target).unwrap(), b"keep");
+    }
 }

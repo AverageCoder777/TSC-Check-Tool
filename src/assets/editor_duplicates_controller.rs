@@ -14,7 +14,8 @@ use crate::{DuplicateEntryItem, DuplicateGroupItem, EditorDuplicatesWindow};
 struct EditorDuplicatesUiState {
     route_name: String,
     scan: EditorDuplicatesScan,
-    filtered_groups: Vec<DuplicateNameGroup>,
+    groups: Vec<(Arc<DuplicateNameGroup>, String)>,
+    filtered_groups: Vec<Arc<DuplicateNameGroup>>,
     search: String,
     scenery_only: bool,
     per_category: bool,
@@ -26,6 +27,7 @@ impl Default for EditorDuplicatesUiState {
         Self {
             route_name: String::new(),
             scan: EditorDuplicatesScan::default(),
+            groups: Vec::new(),
             filtered_groups: Vec::new(),
             search: String::new(),
             scenery_only: true,
@@ -63,7 +65,7 @@ impl EditorDuplicatesController {
             if let Ok(mut st) = state.lock() {
                 st.search = query.to_string();
                 st.selected_group = None;
-                rebuild_and_apply(&weak, &mut st);
+                apply_search(&weak, &mut st);
             }
         });
 
@@ -302,19 +304,30 @@ fn resolve_entry_path(
 }
 
 fn rebuild_and_apply(weak: &slint::Weak<EditorDuplicatesWindow>, st: &mut EditorDuplicatesUiState) {
-    let mut groups = group_duplicates(&st.scan.records, st.scenery_only, st.per_category);
+    st.groups = group_duplicates(&st.scan.records, st.scenery_only, st.per_category)
+        .into_iter()
+        .map(|g| {
+            let mut key = g.display_name.to_lowercase();
+            for entry in &g.entries {
+                for part in [&entry.provider, &entry.product, &entry.blueprint_path] {
+                    key.push('\0');
+                    key.push_str(&part.to_lowercase());
+                }
+            }
+            (Arc::new(g), key)
+        })
+        .collect();
+    apply_search(weak, st);
+}
+
+fn apply_search(weak: &slint::Weak<EditorDuplicatesWindow>, st: &mut EditorDuplicatesUiState) {
     let q = st.search.trim().to_lowercase();
-    if !q.is_empty() {
-        groups.retain(|g| {
-            g.display_name.to_lowercase().contains(&q)
-                || g.entries.iter().any(|e| {
-                    e.provider.to_lowercase().contains(&q)
-                        || e.product.to_lowercase().contains(&q)
-                        || e.blueprint_path.to_lowercase().contains(&q)
-                })
-        });
-    }
-    st.filtered_groups = groups;
+    st.filtered_groups = st
+        .groups
+        .iter()
+        .filter(|(_, key)| q.is_empty() || key.contains(&q))
+        .map(|(g, _)| g.clone())
+        .collect();
 
     let Some(w) = weak.upgrade() else {
         return;

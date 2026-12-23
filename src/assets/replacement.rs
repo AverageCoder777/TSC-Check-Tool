@@ -2,18 +2,14 @@ use super::*;
 use crate::assets::reference::extract_asset_references_with_locations;
 use crate::common::{
     domain::{AssetReplacementReport, AssetUse, RouteFile, TileKind},
-    serz::{SerzNode, SerzPreamble, SerzReader, encode_to_vec},
+    serz::{SerzNode, SerzPreamble, SerzReader, encode_binary_tree},
 };
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn is_safe_for_global_replacement(relative_path: &str, uses: &[AssetUse]) -> bool {
-    let item = RouteAssetItem {
-        path: relative_path.to_owned(),
-        uses: uses.to_vec(),
-    };
-    !is_protected_network_asset(&item)
+    !is_protected_network_asset(relative_path, uses)
 }
 
 pub fn delete_scenery_asset(
@@ -163,13 +159,13 @@ where
     for (source_file, _temp, converted_path) in staged {
         match install_route_file(route_path, &source_file, &converted_path) {
             Ok(backup) => {
-                if let Some(backup_path) = backup {
-                    transaction.record(source_file.install_target(route_path), backup_path);
-                }
+                transaction.record_route(source_file.install_target(route_path), backup);
                 replaced_files += 1;
             }
             Err(error) => {
-                transaction.rollback();
+                if let Err(rollback) = transaction.rollback() {
+                    return Err(format!("{error}. Rollback failed: {rollback}"));
+                }
                 return Err(crate::gettext!(
                     "Deleted entries: {}; successful changed files: {}. Error in {}: {}.",
                     removed_instances,
@@ -237,25 +233,21 @@ fn stage_modified_bin(
     output_name: &str,
     abort_suffix: &str,
 ) -> Result<(PathBuf, usize), String> {
-    let bytes = encode_to_vec(root, preamble).map_err(|error| {
+    let bytes = encode_binary_tree(root, preamble).map_err(|error| {
         crate::gettext!(
             "Failed to prepare changed BIN {}: {}",
             source_file.display(),
             error
         )
     })?;
-    if bytes.len() < 1024 {
-        return Err(crate::gettext!(
-            "Generation error: file size abnormally small ({} bytes). {}",
-            bytes.len(),
-            abort_suffix
-        ));
-    }
     let mut validation_reader = SerzReader::new(&bytes);
-    if let Err(error) = validation_reader.parse() {
-        return Err(crate::gettext!(
-            "Serialization error: generated binary is corrupted: {}",
-            error
+    let decoded = validation_reader
+        .parse()
+        .map_err(|error| format!("{}: {error}. {abort_suffix}", source_file.display()))?;
+    if &decoded != root || validation_reader.preamble.as_ref() != preamble {
+        return Err(format!(
+            "{}: SERZ data changed during serialization. {abort_suffix}",
+            source_file.display()
         ));
     }
     let converted_path = temp_dir.join(output_name);
@@ -486,7 +478,10 @@ pub(crate) fn replace_missing_asset(
                 &replacement_blueprint,
             );
             if count == 0 {
-                continue;
+                return Err(format!(
+                    "No matching reference in {}. Refresh the route scan.",
+                    source_file.display()
+                ));
             }
             let (converted_path, serialized_len) = stage_modified_bin(
                 &root,
@@ -542,7 +537,10 @@ pub(crate) fn replace_missing_asset(
                 .collect();
             let instances = edits.len() / 3;
             if instances == 0 {
-                continue;
+                return Err(format!(
+                    "No matching reference in {}. Refresh the route scan.",
+                    source_file.display()
+                ));
             }
             edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
             for (range, value) in edits {
@@ -582,15 +580,18 @@ pub(crate) fn replace_missing_asset(
         println!("[Replacement] Installed file: {}", source_file.display());
         match install_route_file(route_path, &source_file, &converted_path) {
             Ok(backup) => {
+                transaction.record_route(source_file.install_target(route_path), backup.clone());
                 if let Some(backup_path) = backup {
                     println!("[Replacement] Backup created: {}", backup_path.display());
-                    transaction.record(source_file.install_target(route_path), backup_path.clone());
+
                     backups.push(backup_path);
                 }
                 replaced_files += 1;
             }
             Err(error) => {
-                transaction.rollback();
+                if let Err(rollback) = transaction.rollback() {
+                    return Err(format!("{error}. Rollback failed: {rollback}"));
+                }
                 return Err(crate::gettext!(
                     "Replaced entries: {}; changed files: {}. Error in {}: {}. Created backups: {}",
                     replaced_instances,

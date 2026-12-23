@@ -14,6 +14,12 @@ msgstr ""
 "n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);\n"
 "X-Generator: Poedit 3.10\n"
 
+msgid "Only part of this file could be decoded. Restore the missing data and remove the INCOMPLETE comment before saving. Saving will replace the entire file."
+msgstr "Nur ein Teil der Datei konnte gelesen werden. Ergänzen Sie die fehlenden Daten und entfernen Sie den Kommentar INCOMPLETE vor dem Speichern. Beim Speichern wird die ganze Datei ersetzt."
+
+msgid "Cannot read SERZ: {}\n\nOpen the damaged XML for manual repair? Check the marked closing tags, save your changes and close the editor to retry conversion. The original will be backed up before replacement."
+msgstr "SERZ konnte nicht gelesen werden: {}\n\nBeschädigtes XML zur manuellen Reparatur öffnen? Prüfen Sie die markierten End-Tags, speichern Sie die Änderungen und schließen Sie den Editor für einen erneuten Konvertierungsversuch. Vor dem Ersetzen wird das Original gesichert."
+
 #: ui\app.slint:63
 msgctxt "MainWindow"
 msgid "TSC Check Tool"
@@ -159,7 +165,7 @@ msgstr ""
 
 #: ui\app.slint:634
 msgctxt "AssetInventoryWindow"
-msgid "⚠ Track infrastructure can be replaced only in the TSC editor!!!"
+msgid "⚠ Track infrastructure can be replaced only in the TSC editor."
 msgstr ""
 
 #: ui\app.slint:644
@@ -395,47 +401,47 @@ msgstr ""
 #: ui\app.slint:1912
 msgctxt "SettingsWindow"
 msgid "Settings"
-msgstr ""
+msgstr "Einstellungen"
 
 #: ui\app.slint:1948
 msgctxt "SettingsWindow"
 msgid "CPU threads:"
-msgstr ""
+msgstr "CPU-Threads:"
 
 #: ui\app.slint:1973
 msgctxt "SettingsWindow"
 msgid "LocoSwap path:"
-msgstr ""
+msgstr "Pfad zu LocoSwap:"
 
 #: ui\app.slint:1991 ui\app.slint:2025
 msgctxt "SettingsWindow"
 msgid "Review"
-msgstr ""
+msgstr "Durchsuchen"
 
 #: ui\app.slint:2007
 msgctxt "SettingsWindow"
 msgid "Game root folder:"
-msgstr ""
+msgstr "Spielordner:"
 
 #: ui\app.slint:2032
 msgctxt "SettingsWindow"
 msgid "Route icons"
-msgstr ""
+msgstr "Streckensymbole anzeigen"
 
 #: ui\app.slint:2039
 msgctxt "SettingsWindow"
 msgid "Game installed on HDD"
-msgstr ""
+msgstr "Spiel auf HDD installiert"
 
 #: ui\app.slint:2046
 msgctxt "SettingsWindow"
 msgid "Hide Quick-Drive and Free-Roam scenario types"
-msgstr ""
+msgstr "Quick Drive und freies Spiel ausblenden"
 
 #: ui\app.slint:2059
 msgctxt "SettingsWindow"
 msgid "UI Language:"
-msgstr ""
+msgstr "Sprache:"
 
 #: ui\app.slint:2159
 msgctxt "FolderAuditorWindow"
@@ -1414,3 +1420,423 @@ msgstr "Dateien werden gehasht: {} / {}..."
 #: src/assets/geo_hardlink_controller.rs
 msgid "Scan completed."
 msgstr "Suche abgeschlossen."
+
+msgctxt "MainWindow"
+msgid "Editor duplicates"
+msgstr "Duplikate"
+
+msgctxt "MainWindow"
+msgid "Editor duplicates ({})"
+msgstr "Duplikate ({})"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor DisplayName duplicates"
+msgstr "Doppelte Namen im Editor"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor duplicates — {}"
+msgstr "Duplikate im Editor — {}"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor duplicates"
+msgstr "Duplikate im Editor"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Scanning..."
+msgstr "Suche…"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Rescan"
+msgstr "Neu suchen"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Search by DisplayName or blueprint path..."
+msgstr "Name oder Blueprint-Pfad…"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Asset Block only (Scenery)"
+msgstr "Nur Scenery"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Same category only"
+msgstr "Gleiche Kategorie"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Game lang:"
+msgstr "Sprache"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Conflicting DisplayName"
+msgstr "Doppelte Namen"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Count"
+msgstr "Anzahl"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Scanning Blueprints.pak..."
+msgstr "Prüfe Blueprints.pak…"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "No DisplayName duplicates found"
+msgstr "Keine doppelten Namen"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Provider\\Product & Blueprint"
+msgstr "Anbieter, Produkt und Blueprint"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Category"
+msgstr "Kategorie"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Source"
+msgstr "Quelle"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Select a DisplayName on the left to inspect conflicting blueprints"
+msgstr "Links einen Namen auswählen, um Dateien zu sehen"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Disk"
+msgstr "Lokal"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Open in explorer"
+msgstr "Im Explorer öffnen"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Edit .bin in VS Code"
+msgstr ".bin in VS Code öffnen"
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Close"
+msgstr "Schließen"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlink Manager"
+msgstr "Hardlinks für Geometrie"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlinks — {}"
+msgstr "Hardlinks — {}"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate Files — {}"
+msgstr "Doppelte Dateien — {}"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlinks"
+msgstr "Hardlinks für Geometrie"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate Files"
+msgstr "Doppelte Dateien"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Choose folder..."
+msgstr "Ordner wählen…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Scanning..."
+msgstr "Suche…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Rescan"
+msgstr "Neu suchen"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Search by file name, path, or SHA-256 hash..."
+msgstr "Dateiname, Pfad oder SHA-256…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "*.GeoPcDx only"
+msgstr "Nur *.GeoPcDx"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Select all"
+msgstr "Sichtbare wählen"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Unselect all"
+msgstr "Auswahl aufheben"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Identical file group"
+msgstr "Dateigruppe"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Savings"
+msgstr "Ersparnis"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Dupes"
+msgstr "Kopien"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Hashing files and searching for duplicates..."
+msgstr "Prüfsummen und Duplikate werden ermittelt…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "No identical files found"
+msgstr "Keine identischen Dateien"
+
+msgctxt "GeoHardlinkWindow"
+msgid "File path"
+msgstr "Dateipfad"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Role / Status"
+msgstr "Rolle und Status"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Select a file group on the left to inspect duplicate paths"
+msgstr "Links eine Gruppe auswählen, um Pfade zu sehen"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Source"
+msgstr "Quelle"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Hardlinked"
+msgstr "Verknüpft"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate"
+msgstr "Kopie"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Open in explorer"
+msgstr "Im Explorer öffnen"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Set as source file"
+msgstr "Als Quelle festlegen"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Selected: {} groups ({})"
+msgstr "Gewählte Gruppen — {} ({})"
+
+msgctxt "GeoHardlinkWindow"
+msgid "No groups selected"
+msgstr "Keine Gruppen gewählt"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Linking files..."
+msgstr "Verknüpfe Dateien…"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Link selected ({})"
+msgstr "Verknüpfen ({})"
+
+msgctxt "GeoHardlinkWindow"
+msgid "Close"
+msgstr "Schließen"
+
+msgctxt "SettingsWindow"
+msgid "Paths"
+msgstr "Pfade"
+
+msgctxt "SettingsWindow"
+msgid "Scanning"
+msgstr "Scan"
+
+msgctxt "SettingsWindow"
+msgid "Interface"
+msgstr "Oberfläche"
+
+msgid "The source changed during inspection. Reopen it to check again."
+msgstr "Die Datei wurde während der Prüfung geändert. Bitte erneut öffnen."
+
+msgid "Backup verification failed."
+msgstr "Die Sicherungskopie konnte nicht überprüft werden."
+
+msgid "\n… and {} more"
+msgstr "\n… und {} weitere"
+
+msgid "{}\n\nClosing tag corrections: {}\n{}\n\nThe full structure and rebuilt SERZ passed validation.\n\nYes — create a .bak backup, replace this file and open the corrected XML.\nNo — open the original XML for manual repair.\nCancel — leave the file unchanged."
+msgstr "{}\n\nKorrekturen an End-Tags: {}\n{}\n\nDateistruktur und neu erstellte SERZ-Datei wurden geprüft.\n\nJa — Sicherung (.bak) erstellen, Datei ersetzen und korrigiertes XML öffnen.\nNein — XML zur manuellen Reparatur öffnen.\nAbbrechen — Datei unverändert lassen."
+
+msgid "Repair SERZ file?"
+msgstr "SERZ-Datei reparieren?"
+
+msgid "SERZ file repaired"
+msgstr "SERZ-Datei repariert"
+
+msgid "Backup: {}\nRun the audit again to refresh the results."
+msgstr "Sicherung: {}\nPrüfung erneut starten, um die Ergebnisse zu aktualisieren."
+
+msgid "Automatic repair unavailable: {}"
+msgstr "Automatische Reparatur nicht möglich: {}"
+
+msgid "rear coupling point"
+msgstr "hinterer Kupplungspunkt"
+
+msgid "front coupling point"
+msgstr "vorderer Kupplungspunkt"
+
+msgid "vehicle in a consist"
+msgstr "Fahrzeug im Zugverband"
+
+msgid "consist fragment"
+msgstr "Teil des Zugverbands"
+
+msgid "primary texture set"
+msgstr "primärer Textursatz"
+
+msgid "object reference"
+msgstr "Objektverweis"
+
+msgid "provider and product"
+msgstr "Anbieter und Produkt"
+
+msgid "animated scenery"
+msgstr "animiertes Objekt"
+
+msgid "animated procedural scenery"
+msgstr "animiertes prozedurales Objekt"
+
+msgid "list item"
+msgstr "Listenelement"
+
+msgid "Wrong closing tag"
+msgstr "Falsches End-Tag"
+
+msgid "Expected the end of “{}”, but the file closes “{}”."
+msgstr "Erwartet wurde das Ende von „{}“, die Datei schließt jedoch „{}“."
+
+msgid "Missing closing tag"
+msgstr "Fehlendes End-Tag"
+
+msgid "The file ends before the section is closed."
+msgstr "Die Datei endet vor dem Ende des Abschnitts."
+
+msgid "File ends unexpectedly"
+msgstr "Unerwartetes Dateiende"
+
+msgid "There are too few bytes to read the next value. Check the original file or restore a backup."
+msgstr "Für den nächsten Wert fehlen Daten. Vergleichen Sie die Datei mit dem Original oder stellen Sie eine Sicherung wieder her."
+
+msgid "Empty file"
+msgstr "Leere Datei"
+
+msgid "The file contains no data. Restore it from the original package."
+msgstr "Die Datei enthält keine Daten. Stellen Sie sie aus dem Originalpaket wieder her."
+
+msgid "No root element in XML"
+msgstr "XML ohne Wurzelelement"
+
+msgid "The XML contains no top-level element describing the object."
+msgstr "Das übergeordnete Element mit der Objektbeschreibung fehlt im XML."
+
+msgid "Unknown SERZ instruction"
+msgstr "Unbekannte SERZ-Anweisung"
+
+msgid "The reader does not recognize this record. The format may be unsupported."
+msgstr "Der Eintrag wurde nicht erkannt. Das Format wird möglicherweise nicht unterstützt."
+
+msgid "Invalid internal reference"
+msgstr "Ungültiger interner Verweis"
+
+msgid "The file refers to a string or record that has not been defined."
+msgstr "Die Datei verweist auf eine noch nicht definierte Zeichenfolge oder einen Eintrag."
+
+msgid "Unsupported SERZ version"
+msgstr "Nicht unterstützte SERZ-Version"
+
+msgid "This version of the binary format cannot be read."
+msgstr "Diese Version des Binärformats kann nicht gelesen werden."
+
+msgid "Invalid file header"
+msgstr "Ungültiger Dateikopf"
+
+msgid "The beginning of the file does not match the SERZ format."
+msgstr "Der Dateianfang entspricht nicht dem SERZ-Format."
+
+msgid "Invalid text encoding"
+msgstr "Ungültige Textkodierung"
+
+msgid "A text value cannot be decoded as UTF-8."
+msgstr "Ein Textwert konnte nicht als UTF-8 gelesen werden."
+
+msgid "Extra data after the object"
+msgstr "Zusätzliche Daten nach dem Objekt"
+
+msgid "The object is complete, but there are unread bytes at the end of the file."
+msgstr "Nach dem vollständigen Objekt folgen weitere Daten."
+
+msgid "Too many nested sections"
+msgstr "Zu viele verschachtelte Abschnitte"
+
+msgid "The object exceeds the depth limit of the reader."
+msgstr "Die Verschachtelungstiefe überschreitet das unterstützte Limit."
+
+msgid "Invalid XML structure"
+msgstr "Ungültige XML-Struktur"
+
+msgid "The XML reader could not parse the document. Check the line and column in the details."
+msgstr "Das XML konnte nicht gelesen werden. Zeile und Spalte stehen in den technischen Details."
+
+msgid "File access denied"
+msgstr "Dateizugriff verweigert"
+
+msgid "Check permissions and whether another program has locked the file."
+msgstr "Prüfen Sie die Zugriffsrechte und ob eine andere Anwendung die Datei sperrt."
+
+msgid "Cannot read archive"
+msgstr "Archiv nicht lesbar"
+
+msgid "Check that the archive is accessible and complete."
+msgstr "Prüfen Sie Zugriff und Vollständigkeit des Archivs."
+
+msgid "Script could not be analyzed"
+msgstr "Skriptanalyse fehlgeschlagen"
+
+msgid "No readable resource names were found. This does not prove that the script is damaged."
+msgstr "Keine lesbaren Ressourcennamen gefunden. Das Skript kann dennoch intakt sein."
+
+msgid "Read or decode failed"
+msgstr "Lesefehler"
+
+msgid "Check the file location and see the technical details for the original error."
+msgstr "Prüfen Sie den Dateipfad. Die ursprüngliche Meldung steht in den technischen Details."
+
+msgctxt "FolderAuditorWindow"
+msgid "Hide details"
+msgstr "Details ausblenden"
+
+msgctxt "FolderAuditorWindow"
+msgid "Technical details"
+msgstr "Technische Details"
+
+msgctxt "FolderAuditorWindow"
+msgid "Blueprint types"
+msgstr "Blueprint-Typen"
+
+msgctxt "FolderAuditorWindow"
+msgid "Blueprint type"
+msgstr "Blueprint-Typ"
+
+msgid "Blueprint type"
+msgstr "Blueprint-Typ"
+
+msgid "Conflicting blueprint types"
+msgstr "Widersprüchliche Blueprint-Typen"
+
+msgid "The class and file structure disagree ({}). Automatic repair is disabled. Compare this file with the original."
+msgstr "Klasse und Dateistruktur widersprechen sich ({}). Automatische Reparatur deaktiviert. Vergleichen Sie die Datei mit dem Original."
+
+msgid "Invalid blueprint container"
+msgstr "Ungültiger Blueprint-Container"
+
+msgid "Expected one object in cBlueprintLoader/Blueprint. Check the original file."
+msgstr "In cBlueprintLoader/Blueprint wird genau ein Objekt erwartet. Prüfen Sie die Originaldatei."
+
+msgid "Conflicting tags <{}> and </{}>. Neither tag can be chosen safely."
+msgstr "Die Tags <{}> und </{}> widersprechen sich. Eine sichere Auswahl ist nicht möglich."
+
+msgid "Cannot verify the object type ({})."
+msgstr "Objekttyp konnte nicht bestätigt werden ({})."
+
+msgid "Unknown BIN object type."
+msgstr "Unbekannter BIN-Objekttyp."

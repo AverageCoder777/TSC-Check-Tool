@@ -30,7 +30,15 @@ fn route_check_only_collects_files_from_allowed_directories() {
     ] {
         let folder = route.join(directory);
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("asset.bin"), []).unwrap();
+        fs::write(
+            folder.join(if directory == "Networks" {
+                "Tracks.bin"
+            } else {
+                "asset.bin"
+            }),
+            [],
+        )
+        .unwrap();
     }
     fs::write(route.join("RouteProperties.xml"), "<route />").unwrap();
 

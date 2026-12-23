@@ -35,10 +35,11 @@ pub(crate) struct AssetInventoryWindowState {
     show_tiles: bool,
     scanning_umlauts: bool,
     error: Option<String>,
-    pub(crate) assets: Vec<ReferencedAsset>,
+    pub(crate) assets: Arc<Vec<ReferencedAsset>>,
     umlaut_assets: Vec<UmlautAsset>,
     pub(crate) sort: InventorySort,
     pub(crate) filtered_indices: Vec<usize>,
+    pub(crate) view_revision: u64,
     pub(crate) umlaut_filter: bool,
 }
 
@@ -77,7 +78,10 @@ pub(crate) struct CheckerApp {
     ignore_scenarios: bool,
     pub(crate) result: Option<CheckResult>,
     pub(crate) status: String,
+    pub(crate) result_revision: u64,
     pub(crate) check_log: VecDeque<LogEntry>,
+    pub(crate) pending_log_adds: usize,
+    pub(crate) pending_log_removes: usize,
     pub(crate) log_tx: Option<Sender<LogEntry>>,
     pub(crate) progress_pending: Option<String>,
     pub(crate) last_progress_log: Option<Instant>,
@@ -101,7 +105,6 @@ pub(crate) struct CheckerApp {
     pub(crate) language: String,
     pub(crate) asset_inventory_state: Arc<Mutex<AssetInventoryWindowState>>,
     inventory_scan: Option<Receiver<Result<InventoryScanOutcome, String>>>,
-    pub(crate) missing_assets_popup: Option<Vec<String>>,
     pub(crate) missing_assets_shown: bool,
     pub(crate) route_properties_warnings_shown: bool,
     pub(crate) inventory_refresh_pending: bool,
@@ -165,7 +168,10 @@ impl Default for CheckerApp {
             ignore_scenarios: true,
             result: None,
             status,
+            result_revision: 0,
             check_log: VecDeque::new(),
+            pending_log_adds: 0,
+            pending_log_removes: 0,
             progress_pending: None,
             last_progress_log: None,
             has_ephemeral_progress: false,
@@ -186,7 +192,6 @@ impl Default for CheckerApp {
             language: config.language,
             asset_inventory_state: Arc::new(Mutex::new(AssetInventoryWindowState::default())),
             inventory_scan: None,
-            missing_assets_popup: None,
             missing_assets_shown: false,
             route_properties_warnings_shown: false,
             inventory_refresh_pending: false,
@@ -271,6 +276,7 @@ impl CheckerApp {
                 state.assets = result.asset_inventory.clone();
                 state.umlaut_assets = result.umlaut_assets.clone();
                 state.search.clear();
+                state.umlaut_filter = false;
                 state.show_umlauts = false;
                 state.show_tiles = true;
                 state.error = None;
@@ -420,6 +426,7 @@ impl CheckerApp {
         let root = self.clean_rw_path();
         let (tx, rx) = mpsc::channel();
         self.route_scan = Some(rx);
+        self.routes_revision = self.routes_revision.wrapping_add(1);
         self.routes.clear();
         self.selected_route = None;
         clear_route_icon_cache();
@@ -427,7 +434,7 @@ impl CheckerApp {
             self.incomplete_folders.clear();
             self.selected_incomplete = None;
         }
-        self.result = None;
+        self.invalidate_route_result();
         self.log_event(crate::gettext!("Scanning routes"), LogLevel::Info);
         crate::schedule_ui_sync();
         let ignored_route_ids = self.ignored_route_ids.clone();
@@ -446,6 +453,25 @@ impl CheckerApp {
         });
     }
 
+    pub(crate) fn invalidate_route_result(&mut self) {
+        self.result_revision += 1;
+        self.result = None;
+        self.missing_assets_shown = false;
+        self.route_properties_warnings_shown = false;
+        self.progress_pending = None;
+        self.last_progress_log = None;
+        self.has_ephemeral_progress = false;
+        if let Ok(mut state) = self.asset_inventory_state.lock() {
+            state.open = false;
+            state.assets = Arc::default();
+            state.view_revision += 1;
+            state.filtered_indices.clear();
+            self.inventory_refresh_pending = true;
+            state.umlaut_assets.clear();
+            state.scanning_umlauts = false;
+        }
+    }
+
     pub(crate) fn start_check(&mut self) {
         if self.is_checking() {
             return;
@@ -462,19 +488,7 @@ impl CheckerApp {
         let max_concurrent_serz = self.serz_process_limit;
         let (tx, rx) = mpsc::channel();
         self.check = Some(rx);
-        self.result = None;
-        self.missing_assets_popup = None;
-        self.missing_assets_shown = false;
-        self.route_properties_warnings_shown = false;
-        self.progress_pending = None;
-        self.last_progress_log = None;
-        self.has_ephemeral_progress = false;
-        if let Ok(mut state) = self.asset_inventory_state.lock() {
-            state.open = false;
-            state.assets.clear();
-            state.umlaut_assets.clear();
-            state.scanning_umlauts = false;
-        }
+        self.invalidate_route_result();
         self.log_event(
             crate::gettext!("Checking route «{}»", route.name),
             LogLevel::Info,
@@ -517,6 +531,7 @@ impl CheckerApp {
     }
 
     fn push_log_entry(&mut self, entry: LogEntry) {
+        self.pending_log_adds = (self.pending_log_adds + 1).min(MAX_LOG_ENTRIES);
         self.check_log.push_front(entry);
         if self.check_log.len() > MAX_LOG_ENTRIES {
             self.check_log.pop_back();
@@ -525,7 +540,13 @@ impl CheckerApp {
 
     fn pop_ephemeral_progress(&mut self) {
         if self.has_ephemeral_progress {
-            self.check_log.pop_front();
+            if self.check_log.pop_front().is_some() {
+                if self.pending_log_adds > 0 {
+                    self.pending_log_adds -= 1;
+                } else {
+                    self.pending_log_removes += 1;
+                }
+            }
             self.has_ephemeral_progress = false;
         }
     }
@@ -715,14 +736,6 @@ impl CheckerApp {
                             check_result.umlaut_assets.len(),
                         )
                     });
-                    if let Some(check_result) = self.result.as_ref() {
-                        let paths: Vec<String> = check_result
-                            .missing_assets
-                            .iter()
-                            .map(|a| a.path.clone())
-                            .collect();
-                        self.missing_assets_popup = (!paths.is_empty()).then_some(paths);
-                    }
                     self.missing_assets_shown = false;
                     self.asset_replacement_feedback = Some(Ok(crate::gettext!(
                         "Replaced placements: {}; edited tiles: {}. {}",
@@ -865,12 +878,6 @@ impl CheckerApp {
                                     "missing assets count: {}",
                                     result.missing_assets.len()
                                 ));
-                                let paths: Vec<String> = result
-                                    .missing_assets
-                                    .iter()
-                                    .map(|a| a.path.clone())
-                                    .collect();
-                                self.missing_assets_popup = Some(paths);
                             }
                             if !result.conversion_errors.is_empty() {
                                 summary.push(crate::gettext!(

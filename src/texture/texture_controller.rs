@@ -97,7 +97,7 @@ impl TextureController {
             let target_item = auditor_state
                 .lock()
                 .ok()
-                .and_then(|g| g.display_items.get(row as usize).cloned());
+                .and_then(|g| g.displayed(row as usize).cloned());
             let Some(item) = target_item else { return };
 
             let path = if is_tgpcdx_file(&item.expected_path) {

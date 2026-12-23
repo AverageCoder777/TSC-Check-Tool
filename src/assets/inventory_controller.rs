@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Model, Weak};
+use slint::{ComponentHandle, Model, ModelExt, Weak};
 
 use crate::AssetInventoryWindow;
 use crate::app::app_controller::{AssetInventoryWindowState, CheckerApp, LogLevel};
@@ -37,13 +37,48 @@ impl InventoryController {
         inv: &AssetInventoryWindow,
         state: &mut AssetInventoryWindowState,
     ) {
-        let show_missing = inv.get_show_missing_only();
-        let (rows, safe, delete_flags, filtered_indices) =
-            build_inventory_rows(state, show_missing);
-        inv.set_inventory_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
-        inv.set_inventory_is_safe(slint::ModelRc::new(slint::VecModel::from(safe)));
-        inv.set_inventory_can_delete(slint::ModelRc::new(slint::VecModel::from(delete_flags)));
-        state.filtered_indices = filtered_indices;
+        state.view_revision += 1;
+        let indices = filtered_inventory(
+            &state.assets,
+            &state.search,
+            state.sort,
+            inv.get_show_missing_only(),
+            state.umlaut_filter,
+        );
+        Self::publish_inventory(inv, state, indices);
+    }
+
+    fn publish_inventory(
+        inv: &AssetInventoryWindow,
+        state: &mut AssetInventoryWindowState,
+        indices: Vec<usize>,
+    ) {
+        inv.set_filter_pending(false);
+        inv.set_symbols_only(state.umlaut_filter);
+        let previous = usize::try_from(inv.get_selected_asset())
+            .ok()
+            .and_then(|i| state.filtered_indices.get(i).copied());
+        let selected = previous
+            .and_then(|id| indices.iter().position(|&i| i == id))
+            .map_or(-1, |i| i as i32);
+        state.filtered_indices = indices.clone();
+        let ids = slint::ModelRc::new(slint::VecModel::from(indices));
+        // MapModel evaluates row_data on demand, including the tile summary.
+        let assets = state.assets.clone();
+        inv.set_inventory_rows(slint::ModelRc::new(
+            ids.clone().map(move |i| inventory_row(&assets[i])),
+        ));
+        let assets = state.assets.clone();
+        inv.set_inventory_is_safe(slint::ModelRc::new(ids.clone().map(move |i| {
+            let asset = &assets[i];
+            is_safe_for_global_replacement(&asset.path, &asset.uses)
+        })));
+        let assets = state.assets.clone();
+        inv.set_inventory_can_delete(slint::ModelRc::new(
+            ids.map(move |i| can_delete_asset(&assets[i])),
+        ));
+        inv.set_current_row(selected);
+        inv.set_selected_asset(selected);
     }
 
     pub fn bind(&self) {
@@ -89,16 +124,63 @@ impl InventoryController {
         {
             let handle = self.weak.clone();
             let app = self.app.clone();
+            let debounce = slint::Timer::default();
             self.window.on_search_changed(move |text| {
                 let Some(inv) = handle.upgrade() else { return };
                 let state_arc = match app.lock() {
                     Ok(a) => a.asset_inventory_state.clone(),
                     Err(_) => return,
                 };
-                if let Ok(mut state) = state_arc.lock() {
+                let (revision, assets, sort, symbols) = {
+                    let Ok(mut state) = state_arc.lock() else {
+                        return;
+                    };
                     state.search = text.to_string();
-                    Self::update_inventory_view(&inv, &mut state);
-                }
+                    state.view_revision += 1;
+                    if state.assets.len() < 1000 {
+                        debounce.stop();
+                        Self::update_inventory_view(&inv, &mut state);
+                        return;
+                    }
+                    (
+                        state.view_revision,
+                        state.assets.clone(),
+                        state.sort,
+                        state.umlaut_filter,
+                    )
+                };
+                inv.set_filter_pending(true);
+                let missing = inv.get_show_missing_only();
+                let query = text.to_string();
+                let weak = handle.clone();
+                debounce.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_millis(120),
+                    move || {
+                        let (state, assets, query, weak) = (
+                            state_arc.clone(),
+                            assets.clone(),
+                            query.clone(),
+                            weak.clone(),
+                        );
+                        std::thread::spawn(move || {
+                            if !state.lock().is_ok_and(|s| s.view_revision == revision) {
+                                return;
+                            }
+                            let indices =
+                                filtered_inventory(&assets, &query, sort, missing, symbols);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(inv) = weak.upgrade()
+                                    && let Ok(mut state) = state.lock()
+                                    && state.view_revision == revision
+                                    && Arc::ptr_eq(&assets, &state.assets)
+                                {
+                                    Self::publish_inventory(&inv, &mut state, indices);
+                                }
+                            });
+                        });
+                    },
+                );
             });
         }
 
@@ -375,12 +457,16 @@ impl InventoryController {
                 }
 
                 if errors.is_empty()
+                    && let Ok(mut app) = app.lock()
                     && let Ok(mut state) = state_arc.lock()
                 {
-                    state.assets.retain(|a| a.path != asset.path);
+                    Arc::make_mut(&mut state.assets).retain(|a| a.path != asset.path);
+                    if let Some(result) = app.result.as_mut() {
+                        result.asset_inventory = state.assets.clone();
+                    }
                     if let Some(inv) = handle.upgrade() {
-                        Self::update_inventory_view(&inv, &mut state);
                         inv.set_selected_asset(-1);
+                        Self::update_inventory_view(&inv, &mut state);
                         inv.set_current_row(-1);
                     }
                 }

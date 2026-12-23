@@ -17,6 +17,12 @@ msgctxt "MainWindow"
 msgid "TSC Check Tool"
 msgstr ""
 
+msgid "Only part of this file could be decoded. Restore the missing data and remove the INCOMPLETE comment before saving. Saving will replace the entire file."
+msgstr ""
+
+msgid "Cannot read SERZ: {}\n\nOpen the damaged XML for manual repair? Check the marked closing tags, save your changes and close the editor to retry conversion. The original will be backed up before replacement."
+msgstr ""
+
 #: ui\app.slint:115
 msgctxt "MainWindow"
 msgid "Searching routes"
@@ -157,7 +163,7 @@ msgstr ""
 
 #: ui\app.slint:624
 msgctxt "AssetInventoryWindow"
-msgid "⚠ Track infrastructure can be replaced only in the TSC editor!!!"
+msgid "⚠ Track infrastructure can be replaced only in the TSC editor."
 msgstr ""
 
 #: ui\app.slint:634
@@ -2495,4 +2501,598 @@ msgstr ""
 
 #: src/assets/geo_hardlink_controller.rs
 msgid "Scan completed."
+msgstr ""
+
+msgctxt "MainWindow"
+msgid "Editor duplicates"
+msgstr ""
+
+msgctxt "MainWindow"
+msgid "Editor duplicates ({})"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor DisplayName duplicates"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor duplicates — {}"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Editor duplicates"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Scanning..."
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Rescan"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Search by DisplayName or blueprint path..."
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Asset Block only (Scenery)"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Same category only"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Game lang:"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Conflicting DisplayName"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Count"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Scanning Blueprints.pak..."
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "No DisplayName duplicates found"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Provider\\Product & Blueprint"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Category"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Source"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Select a DisplayName on the left to inspect conflicting blueprints"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Disk"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Open in explorer"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Edit .bin in VS Code"
+msgstr ""
+
+msgctxt "EditorDuplicatesWindow"
+msgid "Close"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlink Manager"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlinks — {}"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate Files — {}"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Geometry Hardlinks"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate Files"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Choose folder..."
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Scanning..."
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Rescan"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Search by file name, path, or SHA-256 hash..."
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "*.GeoPcDx only"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Select all"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Unselect all"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Identical file group"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Savings"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Dupes"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Hashing files and searching for duplicates..."
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "No identical files found"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "File path"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Role / Status"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Select a file group on the left to inspect duplicate paths"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Source"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Hardlinked"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Duplicate"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Open in explorer"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Set as source file"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Selected: {} groups ({})"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "No groups selected"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Linking files..."
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Link selected ({})"
+msgstr ""
+
+msgctxt "GeoHardlinkWindow"
+msgid "Close"
+msgstr ""
+
+msgctxt "SettingsWindow"
+msgid "Paths"
+msgstr ""
+
+msgctxt "SettingsWindow"
+msgid "Scanning"
+msgstr ""
+
+msgctxt "SettingsWindow"
+msgid "Interface"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Deep scan (all Assets)"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Used"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "External"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Dynamic"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Uncertain"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Analysis errors"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing file / reason"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing file / reason ↑"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Missing file / reason ↓"
+msgstr ""
+
+msgid "Select deep scan to audit Assets. Quick mode opens duplicate search."
+msgstr ""
+
+msgid "Read or decode failed"
+msgstr ""
+
+msgid "Referenced from another product"
+msgstr ""
+
+msgid "Reachable from a blueprint"
+msgstr ""
+
+msgid "Script string or prefix"
+msgstr ""
+
+msgid "Runtime family, archive override or dynamic dependency"
+msgstr ""
+
+msgid "Incomplete index: see analysis errors"
+msgstr ""
+
+msgid "Script in product; runtime use unresolved"
+msgstr ""
+
+msgid "Quick scan: external references unchecked"
+msgstr ""
+
+msgid "No reference found in indexed Assets"
+msgstr ""
+
+msgid "Used"
+msgstr ""
+
+msgid "Dynamic"
+msgstr ""
+
+msgid "Uncertain"
+msgstr ""
+
+msgid "External"
+msgstr ""
+
+msgid "Unused"
+msgstr ""
+
+msgid "Total {} s   Walk {} s   Index {} s   Graph {} s   Hash {} s   Process peak {} MiB"
+msgstr ""
+
+msgid "Worker time (s): loose {}   AP {}   resolution {}   Index {} MiB   Write errors {}"
+msgstr ""
+
+msgid "Sources cached {}   Parsed {}   Reused graph rows {}   Repeated lookups {}"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "All types"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Animations"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Statistics"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Hide statistics"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Open in editor"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Show in Explorer"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Open parent folder"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Copy path"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Target folder"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Links"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Select a folder to start"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "No matching files"
+msgstr ""
+
+msgid "Path copied"
+msgstr ""
+
+msgid "File not found"
+msgstr ""
+
+msgid "Opening editor…"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Geo hardlinks"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Open duplicates"
+msgstr ""
+
+msgid "Texture"
+msgstr ""
+
+msgid "Animation"
+msgstr ""
+
+msgid "Child object"
+msgstr ""
+
+msgid "Sound"
+msgstr ""
+
+msgid "Geometry"
+msgstr ""
+
+msgid "Script"
+msgstr ""
+
+msgid "The source changed during inspection. Reopen it to check again."
+msgstr ""
+
+msgid "Backup verification failed."
+msgstr ""
+
+msgid "\n… and {} more"
+msgstr ""
+
+msgid "{}\n\nClosing tag corrections: {}\n{}\n\nThe full structure and rebuilt SERZ passed validation.\n\nYes — create a .bak backup, replace this file and open the corrected XML.\nNo — open the original XML for manual repair.\nCancel — leave the file unchanged."
+msgstr ""
+
+msgid "Repair SERZ file?"
+msgstr ""
+
+msgid "SERZ file repaired"
+msgstr ""
+
+msgid "Backup: {}\nRun the audit again to refresh the results."
+msgstr ""
+
+msgid "Automatic repair unavailable: {}"
+msgstr ""
+
+msgid "rear coupling point"
+msgstr ""
+
+msgid "front coupling point"
+msgstr ""
+
+msgid "vehicle in a consist"
+msgstr ""
+
+msgid "consist fragment"
+msgstr ""
+
+msgid "primary texture set"
+msgstr ""
+
+msgid "object reference"
+msgstr ""
+
+msgid "provider and product"
+msgstr ""
+
+msgid "animated scenery"
+msgstr ""
+
+msgid "animated procedural scenery"
+msgstr ""
+
+msgid "list item"
+msgstr ""
+
+msgid "Wrong closing tag"
+msgstr ""
+
+msgid "Expected the end of “{}”, but the file closes “{}”."
+msgstr ""
+
+msgid "Missing closing tag"
+msgstr ""
+
+msgid "The file ends before the section is closed."
+msgstr ""
+
+msgid "File ends unexpectedly"
+msgstr ""
+
+msgid "There are too few bytes to read the next value. Check the original file or restore a backup."
+msgstr ""
+
+msgid "Empty file"
+msgstr ""
+
+msgid "The file contains no data. Restore it from the original package."
+msgstr ""
+
+msgid "No root element in XML"
+msgstr ""
+
+msgid "The XML contains no top-level element describing the object."
+msgstr ""
+
+msgid "Unknown SERZ instruction"
+msgstr ""
+
+msgid "The reader does not recognize this record. The format may be unsupported."
+msgstr ""
+
+msgid "Invalid internal reference"
+msgstr ""
+
+msgid "The file refers to a string or record that has not been defined."
+msgstr ""
+
+msgid "Unsupported SERZ version"
+msgstr ""
+
+msgid "This version of the binary format cannot be read."
+msgstr ""
+
+msgid "Invalid file header"
+msgstr ""
+
+msgid "The beginning of the file does not match the SERZ format."
+msgstr ""
+
+msgid "Invalid text encoding"
+msgstr ""
+
+msgid "A text value cannot be decoded as UTF-8."
+msgstr ""
+
+msgid "Extra data after the object"
+msgstr ""
+
+msgid "The object is complete, but there are unread bytes at the end of the file."
+msgstr ""
+
+msgid "Too many nested sections"
+msgstr ""
+
+msgid "The object exceeds the depth limit of the reader."
+msgstr ""
+
+msgid "Invalid XML structure"
+msgstr ""
+
+msgid "The XML reader could not parse the document. Check the line and column in the details."
+msgstr ""
+
+msgid "File access denied"
+msgstr ""
+
+msgid "Check permissions and whether another program has locked the file."
+msgstr ""
+
+msgid "Cannot read archive"
+msgstr ""
+
+msgid "Check that the archive is accessible and complete."
+msgstr ""
+
+msgid "Script could not be analyzed"
+msgstr ""
+
+msgid "No readable resource names were found. This does not prove that the script is damaged."
+msgstr ""
+
+msgid "Check the file location and see the technical details for the original error."
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Hide details"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Technical details"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Blueprint types"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Blueprint type"
+msgstr ""
+
+msgid "Blueprint type"
+msgstr ""
+
+msgid "Conflicting blueprint types"
+msgstr ""
+
+msgid "The class and file structure disagree ({}). Automatic repair is disabled. Compare this file with the original."
+msgstr ""
+
+msgid "Invalid blueprint container"
+msgstr ""
+
+msgid "Expected one object in cBlueprintLoader/Blueprint. Check the original file."
+msgstr ""
+
+msgid "Conflicting tags <{}> and </{}>. Neither tag can be chosen safely."
+msgstr ""
+
+msgid "Cannot verify the object type ({})."
+msgstr ""
+
+msgid "Unknown BIN object type."
 msgstr ""

@@ -162,6 +162,7 @@ enum ViewCommand {
 
 pub fn show_geo_viewer(path: &Path) -> Result<(), String> {
     let window = GeoViewerWindow::new().map_err(|error| error.to_string())?;
+    crate::apply_accent(&window);
     let weak = window.as_weak();
     bind_external_editor(&window, path);
     window.set_model_name(

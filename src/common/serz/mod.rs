@@ -1,14 +1,18 @@
 //! Binary SERZ format reader, writer, XML bridge, and AST transforms.
 
+pub(crate) mod blueprint;
 mod ops;
 mod reader;
+pub(crate) mod repair;
 mod writer;
 mod xml_io;
 
+pub(crate) use reader::FieldEvent;
 pub use reader::SerzReader;
 pub use writer::{
     SerzWriter, encode_tgpcdx_to_vec, encode_to_vec, patch_tgpcdx_blobs, validate_tgpcdx_binary,
 };
+pub(crate) use xml_io::{INCOMPLETE, recovery_xml};
 pub use xml_io::{compile_tracks_xml_to_bin, tracks_bin_to_xml};
 
 #[derive(Debug, PartialEq, Clone)]
@@ -56,3 +60,17 @@ pub(super) struct SerzTokenKey {
     pub name: String,
     pub type_name: String,
 }
+
+/// Re-encode a parsed binary tree without applying XML tag aliases.
+pub fn encode_binary_tree(
+    root: &SerzNode,
+    preamble: Option<&SerzPreamble>,
+) -> Result<Vec<u8>, String> {
+    writer::encode(root, preamble, true)
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod survey;

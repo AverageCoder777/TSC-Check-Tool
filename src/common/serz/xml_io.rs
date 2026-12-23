@@ -17,13 +17,39 @@ pub fn tracks_bin_to_xml(raw_bytes: &[u8]) -> Result<String, String> {
     let mut reader = SerzReader::new(raw_bytes);
     let ast = reader.parse()?;
 
+    let mut out = xml_header(&reader);
+    write_xml(&ast, 0, true, true, &mut out);
+    Ok(out)
+}
+
+pub(crate) const INCOMPLETE: &str = "<!-- SERZ: INCOMPLETE";
+
+pub(crate) fn recovery_xml(raw: &[u8]) -> Result<String, String> {
+    let mut reader = SerzReader::new(raw);
+    let mut body = String::new();
+    if let Err(error) = reader.recovery_body(&mut body) {
+        if body.is_empty() {
+            return Err(error);
+        }
+        let _ = writeln!(
+            body,
+            "{INCOMPLETE} at 0x{:X}. Restore missing data and remove this comment before saving. -->",
+            reader.cursor.position()
+        );
+    }
+    let mut out = xml_header(&reader);
+    out.push_str(&body);
+    Ok(out)
+}
+
+fn xml_header(reader: &SerzReader<'_>) -> String {
     let sep_str = if reader.string_pool.iter().any(|s| s.contains("::")) {
         "colon"
     } else {
         "dash"
     };
 
-    let mut out = String::with_capacity(raw_bytes.len().saturating_mul(2).max(4096));
+    let mut out = String::with_capacity(reader.data_len.saturating_mul(2).max(4096));
     out.push_str("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- serz-meta: preamble=");
     match &reader.preamble {
         Some(p) => {
@@ -32,8 +58,7 @@ pub fn tracks_bin_to_xml(raw_bytes: &[u8]) -> Result<String, String> {
         None => out.push_str("none"),
     }
     let _ = writeln!(out, "; sep={sep_str} -->");
-    write_xml(&ast, 0, true, true, &mut out);
-    Ok(out)
+    out
 }
 
 pub fn compile_tracks_xml_to_bin(xml: &str) -> Result<Vec<u8>, String> {
@@ -48,7 +73,7 @@ pub fn compile_tracks_xml_to_bin(xml: &str) -> Result<Vec<u8>, String> {
             let part = part.trim();
             if let Some(p_hex) = part.strip_prefix("preamble=") {
                 if p_hex != "none" {
-                    if p_hex.len() != 10 {
+                    if p_hex.len() != 10 || !p_hex.is_ascii() {
                         return Err(crate::gettext!("Invalid serz-meta preamble: {}", p_hex));
                     }
                     let flag = u8::from_str_radix(&p_hex[0..2], 16).map_err(|_| {
@@ -83,7 +108,11 @@ fn parse_xml_root(xml: &str, tracks_mode: bool) -> Result<SerzNode, String> {
             Some(Ok(XmlEvent::StartElement {
                 name, attributes, ..
             })) => {
-                return parse_element(&mut iter, name.local_name, attributes, tracks_mode);
+                let root = parse_element(&mut iter, name.local_name, attributes, tracks_mode)?;
+                for event in iter {
+                    event.map_err(|e| e.to_string())?;
+                }
+                return Ok(root);
             }
             Some(Ok(_)) => continue,
         }
@@ -116,7 +145,10 @@ where
     let mut text = String::new();
     for event in iter.by_ref() {
         match event.map_err(|e| e.to_string())? {
-            XmlEvent::Characters(s) | XmlEvent::Whitespace(s) => text.push_str(&s),
+            XmlEvent::Characters(s) | XmlEvent::Whitespace(s) | XmlEvent::CData(s) => {
+                text.push_str(&s)
+            }
+            XmlEvent::StartElement { .. } => return Err("Nested tag in SERZ value".into()),
             XmlEvent::EndElement { .. } => break,
             _ => {}
         }
@@ -124,23 +156,9 @@ where
     Ok(text)
 }
 
-fn decode_hex_lenient(s: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len() / 2);
-    let mut hi: Option<u8> = None;
-    for &b in s.as_bytes() {
-        let val = match b {
-            b'0'..=b'9' => b - b'0',
-            b'a'..=b'f' => b - b'a' + 10,
-            b'A'..=b'F' => b - b'A' + 10,
-            _ => continue,
-        };
-        if let Some(h) = hi.take() {
-            out.push((h << 4) | val);
-        } else {
-            hi = Some(val);
-        }
-    }
-    out
+fn parse_id(text: &str) -> Result<u32, std::num::ParseIntError> {
+    text.parse::<u32>()
+        .or_else(|_| text.parse::<i32>().map(|v| v as u32))
 }
 
 fn decode_hex_strict(text: &str) -> Result<Vec<u8>, String> {
@@ -177,7 +195,7 @@ where
 {
     let name = raw_name;
     let mut id = 0u32;
-    let mut version = if tracks_mode { 0u32 } else { 1u32 };
+    let mut version = None;
     let mut type_name: Option<String> = None;
     let mut alt_encoding: Option<String> = None;
     let mut num_elements: Option<usize> = None;
@@ -187,15 +205,13 @@ where
     for attr in attrs {
         match attr.name.local_name.as_str() {
             "id" => {
-                id = attr
-                    .value
-                    .parse()
+                id = parse_id(&attr.value)
                     .map_err(|_| crate::gettext!("Invalid d:id in <{}>: {}", name, attr.value))?;
             }
             "serz_ver" if tracks_mode => {
-                version = attr.value.parse().map_err(|_| {
+                version = Some(attr.value.parse().map_err(|_| {
                     crate::gettext!("Invalid d:serz_ver in <{}>: {}", name, attr.value)
-                })?;
+                })?);
             }
             "type" => type_name = Some(attr.value),
             "alt_encoding" => alt_encoding = Some(attr.value),
@@ -205,7 +221,7 @@ where
                 })?);
             }
             "elementType" => element_type = Some(attr.value),
-            "size" if tracks_mode => {
+            "size" => {
                 blob_size = Some(
                     attr.value
                         .parse()
@@ -218,7 +234,7 @@ where
 
     if name == "blob" {
         let text = read_element_text(iter)?;
-        let data = if tracks_mode {
+        let data = {
             let decoded = decode_hex_strict(&text)?;
             if let Some(size) = blob_size
                 && decoded.len() != size
@@ -229,8 +245,6 @@ where
                 ));
             }
             decoded
-        } else {
-            decode_hex_lenient(&text)
         };
         return Ok(SerzNode::Blob { data });
     }
@@ -266,15 +280,18 @@ where
         let text = read_element_text(iter)?;
         if t == "ref" {
             let trimmed = text.trim();
-            let target_id = trimmed
-                .parse()
+            let target_id = parse_id(trimmed)
                 .map_err(|_| crate::gettext!("Invalid reference ID in <{}>: {}", name, trimmed))?;
             return Ok(SerzNode::Reference { name, target_id });
         }
         return Ok(SerzNode::Property {
             name,
+            value: if t == "cDeltaString" {
+                text
+            } else {
+                text.trim().to_string()
+            },
             type_name: t,
-            value: text.trim().to_string(),
             alt_encoding,
         });
     }
@@ -286,7 +303,7 @@ where
     Ok(SerzNode::Element {
         name,
         id,
-        version,
+        version: version.unwrap_or(children.len() as u32),
         children,
     })
 }

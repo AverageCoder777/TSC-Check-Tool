@@ -1,3 +1,4 @@
+import { Theme, AppWindow } from "theme.slint";
 import {
     VerticalBox,
     HorizontalBox,
@@ -5,7 +6,7 @@ import {
     LineEdit,
 } from "std-widgets.slint";
 
-export component TextureViewerWindow inherits Window {
+export component TextureViewerWindow inherits AppWindow {
     title: @tr("Texture viewer");
     preferred-width: 980px;
     preferred-height: 780px;
@@ -83,9 +84,9 @@ export component TextureViewerWindow inherits Window {
 
         // Карточка метаданных
         Rectangle {
-            background: #252525;
+            background: Theme.header;
             border-width: 1px;
-            border-color: #3a3a3a;
+            border-color: Theme.border;
             border-radius: 6px;
 
             VerticalBox {
@@ -182,9 +183,9 @@ export component TextureViewerWindow inherits Window {
             vertical-stretch: 1;
             clip: true;
             border-width: 1px;
-            border-color: #3a3a3a;
+            border-color: Theme.border;
             border-radius: 4px;
-            background: root.bg-mode == 0 ? #1a1a1a
+            background: root.bg-mode == 0 ? Theme.panel
                 : root.bg-mode == 1 ? #606060
                 : #d8d8d8;
 
@@ -284,6 +285,7 @@ export component TextureViewerWindow inherits Window {
                 clicked => { root.replace-from-dds(); }
             }
 
+            Rectangle { min-width: 24px; horizontal-stretch: 1; }
             Button {
                 text: @tr("Restore .bak");
                 enabled: root.has-bak;

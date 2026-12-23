@@ -1,11 +1,5 @@
 use crate::common::domain::AssetUse;
 
-#[derive(Clone)]
-pub struct RouteAssetItem {
-    pub path: String,
-    pub uses: Vec<AssetUse>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteAssetType {
     Scenery,
@@ -104,15 +98,14 @@ pub fn classify_route_asset_type(asset: &str, uses: &[AssetUse]) -> RouteAssetTy
     }
 }
 
-pub fn is_protected_network_asset(asset: &RouteAssetItem) -> bool {
-    if asset
-        .uses
+pub fn is_protected_network_asset(path: &str, uses: &[AssetUse]) -> bool {
+    if uses
         .iter()
         .any(|usage| usage.source_file.is_protected_pathway())
     {
         return true;
     }
 
-    let path_lower = asset.path.to_lowercase();
+    let path_lower = path.to_lowercase();
     path_lower.contains("trackrules") || path_lower.contains("junctions")
 }

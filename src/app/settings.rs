@@ -84,16 +84,20 @@ pub(crate) fn route_icons_dir() -> PathBuf {
     app_data_dir().join("route-icons")
 }
 
+/// Готовые миниатюры локальны для компьютера, их не нужно синхронизировать.
+pub(crate) fn route_thumbnails_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|dir| PathBuf::from(dir).join("TSC Check Tool"))
+        .unwrap_or_else(app_data_dir)
+        .join("route-thumbnails")
+}
+
 pub(crate) fn load_config() -> AppConfig {
     AppConfig::load()
 }
 
 pub(crate) fn save_config(config: &AppConfig) -> Result<(), String> {
     config.save()
-}
-
-pub(crate) fn load_language() -> String {
-    AppConfig::load().language
 }
 
 pub(crate) fn save_language(lang: &str) -> Result<(), String> {

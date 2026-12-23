@@ -24,9 +24,27 @@ pub enum AssetResourceKind {
     Sound,
     ChildBlueprint,
     Unused,
+    Used,
+    Dynamic,
+    Possible,
+    External,
+    Unchecked,
+    Missing,
+    Blueprint,
 }
 
 impl AssetResourceKind {
+    pub fn missing(self) -> bool {
+        matches!(
+            self,
+            Self::Geometry
+                | Self::Sound
+                | Self::Script
+                | Self::Texture
+                | Self::Animation
+                | Self::ChildBlueprint
+        )
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Geometry => "Geometry",
@@ -35,6 +53,13 @@ impl AssetResourceKind {
             Self::Script => "Script",
             Self::Sound => "Sound",
             Self::ChildBlueprint => "Child object",
+            Self::Used => "Used",
+            Self::Dynamic => "Dynamic",
+            Self::Possible => "Uncertain",
+            Self::External => "External",
+            Self::Unchecked => "Error",
+            Self::Blueprint => "Blueprint type",
+            Self::Missing => "Missing",
             Self::Unused => "Unused",
         }
     }
@@ -47,27 +72,40 @@ pub struct BrokenResourceRef {
     pub expected_path: PathBuf,
     pub kind: AssetResourceKind,
     pub count: usize,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DependencyGraph {
-    pub outgoing: HashMap<PathBuf, HashSet<PathBuf>>,
-    pub incoming: HashMap<PathBuf, HashSet<PathBuf>>,
+    pub paths: Arc<indexmap::IndexSet<PathBuf>>,
+    pub outgoing: Arc<Edges>,
+    pub incoming: Edges,
 }
-
-#[derive(Debug, Clone)]
-pub struct FileAuditOutcome {
-    pub parent: PathBuf,
-    pub broken: Vec<BrokenResourceRef>,
-    pub outgoing: Vec<PathBuf>,
-    /// SHA-256 исходных байтов файла (для всех прочитанных файлов).
-    pub content_hash: Option<String>,
-    pub content_size: u64,
-    pub modified_ms: Option<u64>,
+type Id = usize;
+type Edges = HashMap<Id, HashSet<Id>>;
+impl DependencyGraph {
+    pub fn neighbours(&self, p: &Path, incoming: bool) -> Vec<PathBuf> {
+        let Some(id) = self.paths.get_index_of(p) else {
+            return vec![];
+        };
+        let edges = if incoming {
+            &self.incoming
+        } else {
+            self.outgoing.as_ref()
+        };
+        edges
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|&i| self.paths[i].clone())
+            .collect()
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct AuditReport {
+    pub stats: performance::Performance,
     pub broken_references: Vec<BrokenResourceRef>,
     pub dependency_graph: DependencyGraph,
 }
@@ -75,7 +113,8 @@ pub struct AuditReport {
 #[derive(Debug, Clone, Default)]
 pub struct FullAssetGraph {
     pub files_on_disk: HashSet<PathBuf>,
-    pub forward_edges: HashMap<PathBuf, HashSet<PathBuf>>,
+    pub paths: Arc<indexmap::IndexSet<PathBuf>>,
+    pub forward_edges: Arc<Edges>,
     pub missing_files: HashSet<PathBuf>,
     pub dead_files: HashSet<PathBuf>,
     /// SHA-256 прочитанных аудитором файлов — переиспользуется geo-hardlink.
@@ -163,12 +202,6 @@ macro_rules! static_tag_regex {
     };
 }
 
-static_tag_regex!(re_script_component, "ScriptComponent");
-static_tag_regex!(re_path, "Path");
-static_tag_regex!(re_blueprint_lib, "iBlueprintLibrary-cAbsoluteBlueprintID");
-static_tag_regex!(re_provider, "Provider");
-static_tag_regex!(re_product, "Product");
-static_tag_regex!(re_blueprint_id, "BlueprintID");
 static_tag_regex!(re_texture_by_name, "TextureByName");
 static_tag_regex!(re_e_tag, "e");
 static_tag_regex!(re_texture_name, "TextureName");
@@ -177,20 +210,6 @@ static_tag_regex!(re_hc_material, "cHcExplicitStateMaterial");
 static_tag_regex!(re_dx_material, "cEffectMaterialDx");
 static_tag_regex!(re_shader_name, "ShaderName");
 static_tag_regex!(re_visible, "Visible");
-static_tag_regex!(re_cross_section_id, "CrossSectionID");
-static_tag_regex!(re_middle_section, "MiddleSection");
-static_tag_regex!(re_start_section, "StartSection");
-static_tag_regex!(re_end_section, "EndSection");
-static_tag_regex!(re_cross_section, "CrossSection");
-static_tag_regex!(re_uncoupled_geometry, "UncoupledGeometry");
-static_tag_regex!(re_coupled_geometry, "CoupledGeometry");
-static_tag_regex!(re_receiving_geometry, "ReceivingGeometry");
-
-fn re_hex_bracket() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\[[0-9a-fA-F]{2}\]").unwrap())
-}
-
 #[inline]
 fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
     let b = s.as_bytes();
@@ -223,27 +242,11 @@ fn path_lower_key(path: &Path) -> PathBuf {
     PathBuf::from(normalize_path(path).to_string_lossy().to_lowercase())
 }
 
-#[inline]
-fn insert_unique_path(list: &mut Vec<PathBuf>, set: &mut HashSet<PathBuf>, path: PathBuf) {
-    if set.insert(path.clone()) {
-        list.push(path);
-    }
-}
-
 fn tag_text_cached(xml: &str, re: &Regex) -> Option<String> {
     re.captures(xml)
         .and_then(|c| c.get(1))
         .map(|m| unescape_xml_entities(m.as_str().trim()))
         .filter(|s| !s.is_empty())
-}
-
-fn strip_tags(s: &str) -> Cow<'_, str> {
-    if !s.contains('<') {
-        return Cow::Borrowed(s);
-    }
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"<[^>]+>").unwrap());
-    re.replace_all(s, "")
 }
 
 #[inline]
@@ -328,206 +331,6 @@ pub fn unescape_xml_entities(input: &str) -> String {
     }
     decoded.push_str(remaining);
     decoded
-}
-
-fn clean_xml_first_line(raw: &str) -> String {
-    let stripped = strip_tags(raw);
-    let unescaped = unescape_xml_entities(stripped.trim());
-    unescaped.lines().next().unwrap_or("").trim().to_string()
-}
-
-pub fn extract_bin_references(xml: &str, product_root: &Path) -> Vec<(AssetResourceKind, String)> {
-    let mut out = Vec::new();
-
-    // Геометрии
-    static RE_ANY_GEOMETRY_ID: OnceLock<Regex> = OnceLock::new();
-    let re_geo = RE_ANY_GEOMETRY_ID.get_or_init(|| {
-        Regex::new(r"(?is)<([a-zA-Z0-9_]*GeometryID)(?:\s[^>]*)?>(.*?)</([a-zA-Z0-9_]*GeometryID)>")
-            .unwrap()
-    });
-    for cap in re_geo.captures_iter(xml) {
-        let open = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-        let close = cap.get(3).map(|m| m.as_str()).unwrap_or("");
-        if !open.eq_ignore_ascii_case(close) {
-            continue;
-        }
-        if let Some(val) = cap.get(2) {
-            let clean = clean_xml_first_line(val.as_str());
-            if !clean.is_empty() && !is_numeric_token(&clean) {
-                out.push((AssetResourceKind::Geometry, clean));
-            }
-        }
-    }
-
-    for re in [
-        re_uncoupled_geometry(),
-        re_coupled_geometry(),
-        re_receiving_geometry(),
-    ] {
-        for value in re.captures_iter(xml).filter_map(|c| c.get(1)) {
-            let raw = clean_xml_first_line(value.as_str());
-            if !raw.is_empty() && !is_numeric_token(&raw) {
-                out.push((AssetResourceKind::Geometry, raw));
-            }
-        }
-    }
-
-    for re in [
-        re_cross_section_id(),
-        re_middle_section(),
-        re_start_section(),
-        re_end_section(),
-        re_cross_section(),
-    ] {
-        for value in re.captures_iter(xml).filter_map(|c| c.get(1)) {
-            let raw = clean_xml_first_line(value.as_str());
-            if raw.is_empty() || is_numeric_token(&raw) {
-                continue;
-            }
-            let raw = if raw.contains('.') || ends_with_ignore_ascii_case(&raw, ".xsec") {
-                raw
-            } else {
-                format!("{raw}.xsec")
-            };
-            out.push((AssetResourceKind::Geometry, raw));
-        }
-    }
-
-    // Анимации и звуки (только листовые теги без вложенных `<` — исключает бэктрекинг)
-    {
-        static LEAF_TAG_RE: OnceLock<Regex> = OnceLock::new();
-        let re = LEAF_TAG_RE.get_or_init(|| {
-            Regex::new(r"<([A-Za-z0-9_]+)[^>]*>([^<]+)</([A-Za-z0-9_]+)>").unwrap()
-        });
-        for cap in re.captures_iter(xml) {
-            let tag = cap.get(1).map(|m| m.as_str()).unwrap_or("");
-            let close = cap.get(3).map(|m| m.as_str()).unwrap_or("");
-            if !tag.eq_ignore_ascii_case(close) || is_blacklisted_sound_tag(tag) {
-                continue;
-            }
-            let is_anim = ends_with_ignore_ascii_case(tag, "animname")
-                || ends_with_ignore_ascii_case(tag, "animationname");
-            let is_sound = !is_anim
-                && (contains_ignore_ascii_case(tag, "sound")
-                    || contains_ignore_ascii_case(tag, "audio")
-                    || contains_ignore_ascii_case(tag, "proxy"));
-            if !is_anim && !is_sound {
-                continue;
-            }
-            let inner = cap.get(2).map(|m| m.as_str()).unwrap_or("");
-            let clean = clean_xml_first_line(inner);
-            if clean.is_empty() || is_numeric_token(&clean) {
-                continue;
-            }
-            let kind = if is_anim {
-                AssetResourceKind::Animation
-            } else {
-                AssetResourceKind::Sound
-            };
-            out.push((kind, clean));
-        }
-    }
-
-    // Скрипты
-    for sc in re_script_component()
-        .captures_iter(xml)
-        .filter_map(|c| c.get(1))
-    {
-        let inner = sc.as_str();
-        let raw = re_path()
-            .captures(inner)
-            .and_then(|c| c.get(1))
-            .map(|m| unescape_xml_entities(m.as_str().trim()))
-            .unwrap_or_else(|| unescape_xml_entities(strip_tags(inner).trim()));
-        if !raw.is_empty() && !is_numeric_token(&raw) {
-            out.push((AssetResourceKind::Script, raw));
-        }
-    }
-
-    // Дочерние блюпринты
-    for block in re_blueprint_lib()
-        .captures_iter(xml)
-        .filter_map(|c| c.get(1))
-    {
-        let inner = block.as_str();
-        let mut provider = tag_text_cached(inner, re_provider()).unwrap_or_default();
-        let mut product = tag_text_cached(inner, re_product()).unwrap_or_default();
-        let mut blueprint = tag_text_cached(inner, re_blueprint_id()).unwrap_or_default();
-        if blueprint.is_empty() {
-            continue;
-        }
-        if provider.is_empty() || product.is_empty() {
-            let Some((prov, prod)) = provider_product_from_root(product_root) else {
-                continue;
-            };
-            provider = prov;
-            product = prod;
-        }
-        blueprint = blueprint.trim().to_string();
-        if ends_with_ignore_ascii_case(&blueprint, ".xml") {
-            blueprint.truncate(blueprint.len() - 4);
-            blueprint.push_str(".bin");
-        } else if !ends_with_ignore_ascii_case(&blueprint, ".bin")
-            && !ends_with_ignore_ascii_case(&blueprint, ".geopcdx")
-            && !ends_with_ignore_ascii_case(&blueprint, ".tgpcdx")
-        {
-            blueprint.push_str(".bin");
-        }
-        if !is_numeric_token(&blueprint) {
-            out.push((
-                AssetResourceKind::ChildBlueprint,
-                format!("{provider}\\{product}\\{blueprint}"),
-            ));
-        }
-    }
-
-    // Текстуры террейна (cMixTexDescriptor)
-    {
-        static RE_MIX_TEX: OnceLock<Regex> = OnceLock::new();
-        let re_mix_tex = RE_MIX_TEX.get_or_init(|| {
-            Regex::new(r"(?s)<cMixTexDescriptor[\s>].*?</cMixTexDescriptor>").unwrap()
-        });
-        static RE_TERRAIN_BASE_TEX: OnceLock<Regex> = OnceLock::new();
-        let re_terrain_base_tex = RE_TERRAIN_BASE_TEX.get_or_init(|| {
-            Regex::new(r"<(?:BaseTextureName|BaseSpringTextureName|BaseSummerTextureName|BaseAutumnTextureName|BaseWinterTextureName)[^>]*>([^<]+)</").unwrap()
-        });
-        for desc in re_mix_tex.captures_iter(xml).filter_map(|c| c.get(0)) {
-            let desc = desc.as_str();
-            let is_wang = desc.contains(">eTrue<") || desc.contains(">true<");
-            for cap in re_terrain_base_tex.captures_iter(desc) {
-                if let Some(val) = cap.get(1) {
-                    let raw = unescape_xml_entities(strip_tags(val.as_str()).trim());
-                    if raw.is_empty() || is_numeric_token(&raw) {
-                        continue;
-                    }
-                    if is_wang {
-                        for suffix in ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] {
-                            out.push((AssetResourceKind::Texture, format!("{raw}_{suffix}")));
-                        }
-                    } else {
-                        out.push((AssetResourceKind::Texture, raw));
-                    }
-                }
-            }
-        }
-    }
-
-    // Текстуры процедурной флоры
-    {
-        static RE_FLORA_TEX: OnceLock<Regex> = OnceLock::new();
-        let re_flora = RE_FLORA_TEX
-            .get_or_init(|| Regex::new(r"<ProceduralFloraTextureID[^>]*>([^<]+)</").unwrap());
-        for cap in re_flora.captures_iter(xml) {
-            if let Some(val) = cap.get(1) {
-                let raw = unescape_xml_entities(strip_tags(val.as_str()).trim());
-                if !raw.is_empty() && !is_numeric_token(&raw) {
-                    out.push((AssetResourceKind::Texture, raw));
-                }
-            }
-        }
-    }
-
-    out
 }
 
 fn provider_product_from_root(product_root: &Path) -> Option<(String, String)> {
@@ -675,29 +478,6 @@ pub fn extract_geo_texture_references(xml: &str) -> Vec<String> {
     }
     let mut seen = HashSet::with_capacity(out.len());
     out.retain(|p| seen.insert(p.clone()));
-    out
-}
-
-pub fn extract_xsec_texture_references(xml: &str) -> Vec<String> {
-    static RE_XSEC_TEXTURE_BLOCK: OnceLock<Regex> = OnceLock::new();
-    let re_block = RE_XSEC_TEXTURE_BLOCK
-        .get_or_init(|| Regex::new(r"(?s)<Texture\b[^>]*>(.*?)</Texture>").unwrap());
-    static RE_E_TAG_XSEC: OnceLock<Regex> = OnceLock::new();
-    let re_e = RE_E_TAG_XSEC.get_or_init(|| Regex::new(r"<e\b[^>]*>([^<]+)</e>").unwrap());
-    let mut out = Vec::new();
-    for block in re_block.captures_iter(xml) {
-        if let Some(content) = block.get(1) {
-            for cap in re_e.captures_iter(content.as_str()) {
-                if let Some(val) = cap.get(1) {
-                    let raw = unescape_xml_entities(strip_tags(val.as_str()).trim());
-                    if raw.is_empty() || raw == "[00]" || is_numeric_token(&raw) {
-                        continue;
-                    }
-                    out.push(raw);
-                }
-            }
-        }
-    }
     out
 }
 
@@ -865,51 +645,6 @@ fn is_provider_under_assets(first: &str, assets_root: &Path, dir_cache: Option<&
     }
 }
 
-fn is_global_asset_ref(
-    norm: &str,
-    kind: AssetResourceKind,
-    assets_root: &Path,
-    dir_cache: Option<&DirCache>,
-) -> bool {
-    if kind == AssetResourceKind::Texture {
-        return false;
-    }
-    let clean = norm.trim_start_matches(['/', '\\']);
-    if clean.starts_with('.') {
-        return false;
-    }
-    if starts_with_ignore_ascii_case(clean, "assets/")
-        || starts_with_ignore_ascii_case(clean, "assets\\")
-    {
-        return true;
-    }
-    let mut parts = clean.split(['/', '\\']).filter(|p| !p.is_empty());
-    let (Some(p1), Some(_p2)) = (parts.next(), parts.next()) else {
-        return false;
-    };
-    if p1 == "." || p1 == ".." || p1.starts_with('.') {
-        return false;
-    }
-    const KNOWN_PROVIDERS: &[&str] = &[
-        "kuju",
-        "dtg",
-        "rsc",
-        "3dzug",
-        "virtualtracks",
-        "justtrains",
-        "rsslo",
-        "railstudio",
-        "shg",
-        "vizzart",
-        "tsg",
-        "rw-0381",
-        "ted",
-        "kal000px",
-    ];
-    KNOWN_PROVIDERS.iter().any(|k| p1.eq_ignore_ascii_case(k))
-        || is_provider_under_assets(p1, assets_root, dir_cache)
-}
-
 fn normalize_asset_ref(raw: &str) -> String {
     let mut norm = raw.replace('\\', "/");
     if starts_with_ignore_ascii_case(&norm, "assets/") {
@@ -1021,50 +756,6 @@ fn loose_path_exists_cached(path: &Path, dir_cache: Option<&DirCache>) -> bool {
     }
 }
 
-fn ap_exists(
-    raw: &str,
-    parent: &Path,
-    product_root: &Path,
-    assets_root: &Path,
-    ap_cache: &ApArchiveCache,
-    kind: AssetResourceKind,
-    dir_cache: Option<&DirCache>,
-) -> bool {
-    let norm = normalize_asset_ref(raw);
-    let first = norm
-        .split(['\\', '/'])
-        .find(|s| !s.is_empty())
-        .unwrap_or("");
-    let is_global = is_global_asset_ref(&norm, kind, assets_root, dir_cache)
-        || is_provider_under_assets(first, assets_root, dir_cache);
-
-    for rel in candidate_relatives(&norm, kind) {
-        if is_global {
-            let parts: Vec<&str> = rel.split('\\').filter(|p| !p.is_empty()).collect();
-            if parts.len() >= 3 {
-                let product_dir = assets_root.join(parts[0]).join(parts[1]);
-                let inner = parts[2..].join("/");
-                if ap_cache.lookup(&product_dir, &inner) {
-                    return true;
-                }
-            }
-        } else {
-            let target_loose = normalize_path(&parent.join(&rel));
-            if let Ok(rel_from_prod) = target_loose.strip_prefix(product_root) {
-                let inner = rel_from_prod.to_string_lossy().replace('\\', "/");
-                if ap_cache.lookup(product_root, &inner) {
-                    return true;
-                }
-            }
-            let inner_direct = rel.trim_start_matches(".\\").replace('\\', "/");
-            if ap_cache.lookup(product_root, &inner_direct) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 fn register_texture_siblings_with(
     target: &Path,
     dir_cache: Option<&DirCache>,
@@ -1104,337 +795,6 @@ fn register_texture_siblings_with(
     }
 }
 
-fn find_assets_root(start_path: &Path) -> Option<PathBuf> {
-    start_path
-        .ancestors()
-        .find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case("Assets"))
-        })
-        .map(Path::to_path_buf)
-}
-
-fn extract_raw_bin_references_cached(
-    bytes: &[u8],
-    bin_path: &Path,
-    outgoing: &mut Vec<PathBuf>,
-    dir_cache: Option<&DirCache>,
-) {
-    let mut outgoing_set: HashSet<PathBuf> = outgoing.iter().cloned().collect();
-    for ext in ["GeoPcDx", "XSec"] {
-        let paired = bin_path.with_extension(ext);
-        if loose_path_exists_cached(&paired, dir_cache) {
-            insert_unique_path(outgoing, &mut outgoing_set, normalize_path(&paired));
-        }
-    }
-    let assets_root = find_assets_root(bin_path);
-    let parent_dir = bin_path.parent();
-    let lossy_text = String::from_utf8_lossy(bytes);
-    static RE_EXT: OnceLock<Regex> = OnceLock::new();
-    static RE_LOD: OnceLock<Regex> = OnceLock::new();
-    let re_ext = RE_EXT.get_or_init(|| {
-        Regex::new(r"(?i)[a-zA-Z0-9_\-\\/\[\]]+?\.(?:geopcdx|tgpcdx|xsec|bin|xml)").unwrap()
-    });
-    let re_lod = RE_LOD.get_or_init(|| {
-        Regex::new(r"(?i)[a-zA-Z0-9_\-\\/]+?\[[0-9a-fA-F]{2}\][a-zA-Z0-9_\-]+").unwrap()
-    });
-    let re_hex = re_hex_bracket();
-
-    let mut try_register = |rel_str: &str| {
-        let clean = rel_str.trim_matches(['\0', '"', '\'']).replace('/', "\\");
-        let clean = clean.trim_start_matches('\\');
-        let clean = re_hex.replace_all(clean, "");
-        if clean.is_empty() {
-            return;
-        }
-        let is_tgpcdx = ends_with_ignore_ascii_case(&clean, ".tgpcdx");
-        if let Some(root) = &assets_root {
-            let candidate = root.join(clean.as_ref());
-            if loose_path_exists_cached(&candidate, dir_cache) {
-                if is_tgpcdx {
-                    register_texture_siblings_with(&candidate, dir_cache, |p| {
-                        insert_unique_path(outgoing, &mut outgoing_set, p);
-                    });
-                }
-                insert_unique_path(outgoing, &mut outgoing_set, normalize_path(&candidate));
-                return;
-            }
-        }
-        if let Some(dir) = parent_dir {
-            let candidate = dir.join(clean.as_ref());
-            if loose_path_exists_cached(&candidate, dir_cache) {
-                if is_tgpcdx {
-                    register_texture_siblings_with(&candidate, dir_cache, |p| {
-                        insert_unique_path(outgoing, &mut outgoing_set, p);
-                    });
-                }
-                insert_unique_path(outgoing, &mut outgoing_set, normalize_path(&candidate));
-            }
-        }
-    };
-
-    for mat in re_ext.find_iter(&lossy_text) {
-        let s = mat.as_str();
-        if ends_with_ignore_ascii_case(s, ".xml") {
-            let base = &s[..s.len() - 4];
-            try_register(&format!("{base}.bin"));
-            try_register(&format!("{base}.GeoPcDx"));
-        } else {
-            try_register(s);
-        }
-    }
-    for mat in re_lod.find_iter(&lossy_text) {
-        let raw = mat.as_str();
-        if let (Some(b_open), Some(b_close)) = (raw.find('['), raw.find(']'))
-            && b_close > b_open
-        {
-            let prefix = &raw[..b_open];
-            let model = &raw[b_close + 1..];
-            try_register(&format!("{prefix}{model}.GeoPcDx"));
-            try_register(&format!("{prefix}{model}.XSec"));
-            try_register(&format!("{prefix}{model}.TgPcDx"));
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn extract_xml_texture_id_refs_cached(
-    xml: &str,
-    current_file_path: &Path,
-    outgoing: &mut Vec<PathBuf>,
-    outgoing_set: &mut HashSet<PathBuf>,
-    broken: &mut Vec<BrokenResourceRef>,
-    seen: &mut HashMap<(AssetResourceKind, PathBuf, PathBuf), usize>,
-    parent_file: &Path,
-    ap_cache: &ApArchiveCache,
-    dir_cache: Option<&DirCache>,
-) {
-    let assets_root = find_assets_root(current_file_path);
-    let parent_dir = current_file_path.parent();
-    let product_root = product_root_for(
-        current_file_path,
-        assets_root.as_deref().unwrap_or(Path::new("")),
-    );
-
-    static RE_TEXTURE_ID: OnceLock<Regex> = OnceLock::new();
-    let re_tex = RE_TEXTURE_ID.get_or_init(|| {
-        Regex::new(r"(?i)<[a-z0-9_]*(?:TextureID|TextureNormalID|NormalMapID|NormalID|TextureSlot)[^>]*>([^<]+)</")
-            .unwrap()
-    });
-    let re_hex = re_hex_bracket();
-
-    for cap in re_tex.captures_iter(xml) {
-        let raw = cap[1].trim().replace('/', "\\");
-        let raw = raw.trim_start_matches('\\');
-        if raw.is_empty() {
-            continue;
-        }
-
-        let clean_rel = re_hex.replace_all(raw, "").trim().to_string();
-        if clean_rel.is_empty() || is_numeric_token(&clean_rel) {
-            continue;
-        }
-
-        let file_rel = if ends_with_ignore_ascii_case(&clean_rel, ".tgpcdx") {
-            clean_rel
-        } else {
-            format!("{clean_rel}.TgPcDx")
-        };
-
-        let mut candidates: Vec<PathBuf> = Vec::with_capacity(4);
-        if let Some(root) = &assets_root {
-            candidates.push(normalize_path(&root.join(&file_rel)));
-        }
-        candidates.push(normalize_path(&product_root.join(&file_rel)));
-        if !starts_with_ignore_ascii_case(&file_rel, "textures\\") {
-            candidates.push(normalize_path(
-                &product_root.join("textures").join(&file_rel),
-            ));
-        }
-        if let Some(p_dir) = parent_dir {
-            candidates.push(normalize_path(&p_dir.join(&file_rel)));
-        }
-        let mut seen_cands = HashSet::with_capacity(candidates.len());
-        candidates.retain(|p| seen_cands.insert(p.clone()));
-
-        let expected = assets_root
-            .as_ref()
-            .map(|r| r.join(&file_rel))
-            .unwrap_or_else(|| PathBuf::from(&file_rel));
-
-        if let Some(candidate) = candidates
-            .iter()
-            .find(|c| loose_path_exists_cached(c, dir_cache))
-        {
-            register_texture_siblings_with(candidate, dir_cache, |p| {
-                insert_unique_path(outgoing, outgoing_set, p);
-            });
-            insert_unique_path(outgoing, outgoing_set, normalize_path(candidate));
-        } else if !ap_exists(
-            &file_rel,
-            parent_dir.unwrap_or(Path::new("")),
-            &product_root,
-            assets_root.as_deref().unwrap_or(Path::new("")),
-            ap_cache,
-            AssetResourceKind::Texture,
-            dir_cache,
-        ) {
-            record_broken_ref(
-                AssetResourceKind::Texture,
-                expected,
-                parent_file,
-                broken,
-                seen,
-            );
-        }
-    }
-}
-
-fn extract_xml_cross_section_refs_cached(
-    xml: &str,
-    current_file_path: &Path,
-    outgoing: &mut Vec<PathBuf>,
-    outgoing_set: &mut HashSet<PathBuf>,
-    dir_cache: Option<&DirCache>,
-) {
-    let assets_root = find_assets_root(current_file_path);
-    let parent_dir = current_file_path.parent();
-
-    static RE_CS: OnceLock<Regex> = OnceLock::new();
-    let re_cs = RE_CS.get_or_init(|| {
-        Regex::new(r"<(?:CrossSectionID|CrossSectionCapID|CrossSectionStartCapID|CrossSectionEndCapID)[^>]*>([^<]+)</").unwrap()
-    });
-
-    for cap in re_cs.captures_iter(xml) {
-        let raw = cap[1].trim().replace('/', "\\");
-        let raw = raw.trim_start_matches('\\');
-        if raw.is_empty() {
-            continue;
-        }
-
-        let clean = if let (Some(b_open), Some(b_close)) = (raw.find('['), raw.find(']'))
-            && b_close >= b_open
-        {
-            format!("{}{}", &raw[..b_open], &raw[b_close + 1..])
-        } else {
-            raw.to_string()
-        };
-
-        let base = if ends_with_ignore_ascii_case(&clean, ".xsec") {
-            &clean[..clean.len() - 5]
-        } else if ends_with_ignore_ascii_case(&clean, ".geopcdx") {
-            &clean[..clean.len() - 8]
-        } else {
-            &clean
-        };
-
-        let mut check_and_add = |candidate: PathBuf| {
-            if loose_path_exists_cached(&candidate, dir_cache) {
-                insert_unique_path(outgoing, outgoing_set, normalize_path(&candidate));
-            }
-        };
-
-        if let Some(root) = &assets_root {
-            check_and_add(root.join(format!("{base}.XSec")));
-            check_and_add(root.join(format!("{base}.GeoPcDx")));
-        }
-        if let Some(p_dir) = parent_dir {
-            check_and_add(p_dir.join(format!("{base}.XSec")));
-            check_and_add(p_dir.join(format!("{base}.GeoPcDx")));
-        }
-    }
-}
-
-fn extract_absolute_blueprint_refs_cached(
-    xml: &str,
-    current_file_path: &Path,
-    outgoing: &mut Vec<PathBuf>,
-    outgoing_set: &mut HashSet<PathBuf>,
-    dir_cache: Option<&DirCache>,
-) {
-    let assets_root = find_assets_root(current_file_path);
-
-    for cap in re_blueprint_lib().captures_iter(xml) {
-        let block = &cap[1];
-        let Some(bp_mat) = re_blueprint_id().captures(block) else {
-            continue;
-        };
-        let raw_bp = bp_mat[1].trim().replace('/', "\\");
-        let raw_bp = raw_bp.trim_start_matches('\\');
-        if raw_bp.is_empty() {
-            continue;
-        }
-
-        let provider = re_provider()
-            .captures(block)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim())
-            .unwrap_or("");
-        let product = re_product()
-            .captures(block)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim())
-            .unwrap_or("");
-
-        let base_rel = if ends_with_ignore_ascii_case(raw_bp, ".xml") {
-            &raw_bp[..raw_bp.len() - 4]
-        } else {
-            raw_bp
-        };
-
-        let base_dir = if !provider.is_empty() && !product.is_empty() {
-            assets_root
-                .as_ref()
-                .map(|root| root.join(provider).join(product))
-        } else {
-            current_file_path.parent().map(Path::to_path_buf)
-        };
-
-        let Some(target_dir) = base_dir else { continue };
-
-        for ext in ["bin", "GeoPcDx", "XSec"] {
-            let candidate = target_dir.join(format!("{base_rel}.{ext}"));
-            if loose_path_exists_cached(&candidate, dir_cache) {
-                insert_unique_path(outgoing, outgoing_set, normalize_path(&candidate));
-            }
-        }
-    }
-}
-
-/// Identifies common multi-language vehicle category directories.
-pub fn is_vehicle_category_folder(name: &str) -> bool {
-    const FOLDERS: &[&str] = &[
-        "railvehicles",
-        "elloks",
-        "eloks",
-        "dieselloks",
-        "dampfloks",
-        "personenwagen",
-        "personenw",
-        "gueterwagen",
-        "guterwagen",
-        "triebwagen",
-        "steuerwagen",
-        "rollingstock",
-        "wagons",
-        "triebzuege",
-        "triebzug",
-        "passagierwagen",
-        "personenverkehr",
-        "tender",
-        "tenderloks",
-        "cabview",
-        "cabviews",
-        "passview",
-        "passengers",
-    ];
-    FOLDERS.iter().any(|f| name.eq_ignore_ascii_case(f))
-}
-
-/// Identifies dynamic Train Simulator Classic runtime assets that are resolved
-/// procedurally (numbering digits, EBuLa/FIS timetables, passenger randomization,
-/// destination displays) and therefore lack static references.
 fn is_dynamic_runtime_asset(path: &Path) -> bool {
     const DYNAMIC_DIRS: &[&str] = &[
         "primarynumbers",
@@ -1457,40 +817,6 @@ fn is_dynamic_runtime_asset(path: &Path) -> bool {
     })
 }
 
-/// Resolves the component root folder containing the script by walking up the directory tree
-/// until it finds a recognized category folder, a parent directory hosting a .bin blueprint,
-/// or the package boundary.
-pub fn find_scripted_component_root(script_path: &Path) -> Option<PathBuf> {
-    let mut curr = script_path.parent();
-    let mut candidate_root = None;
-
-    while let Some(dir) = curr {
-        let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if dir_name.eq_ignore_ascii_case("Assets") {
-            break;
-        }
-        if let Some(parent) = dir.parent()
-            && let Some(p_name) = parent.file_name().and_then(|n| n.to_str())
-            && is_vehicle_category_folder(p_name)
-        {
-            return Some(dir.to_path_buf());
-        }
-        if let Ok(entries) = fs::read_dir(dir) {
-            let has_blueprint = entries.flatten().any(|e| {
-                e.path()
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
-            });
-            if has_blueprint {
-                candidate_root = Some(dir.to_path_buf());
-            }
-        }
-        curr = dir.parent();
-    }
-
-    candidate_root.or_else(|| script_path.parent().map(Path::to_path_buf))
-}
-
 fn record_broken_ref(
     kind: AssetResourceKind,
     expected: PathBuf,
@@ -1509,258 +835,99 @@ fn record_broken_ref(
             expected_path: expected,
             kind,
             count: 1,
+            reason: String::new(),
         });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_and_record_ref(
-    raw: &str,
+fn resolve_candidates(
+    cands: Vec<PathBuf>,
     kind: AssetResourceKind,
-    parent: &Path,
-    product_root: &Path,
-    assets_root: &Path,
-    default_base: &Path,
-    parent_file: &Path,
-    ap_cache: &ApArchiveCache,
-    dir_cache: &DirCache,
-    outgoing: &mut Vec<PathBuf>,
-    outgoing_set: &mut HashSet<PathBuf>,
-    broken: &mut Vec<BrokenResourceRef>,
-    seen: &mut HashMap<(AssetResourceKind, PathBuf, PathBuf), usize>,
-) {
-    let cands = candidate_paths(
-        raw,
-        parent,
-        product_root,
-        assets_root,
-        kind,
-        Some(dir_cache),
-    );
-    let expected = cands
-        .first()
-        .cloned()
-        .unwrap_or_else(|| default_base.join(raw));
-
+    ctx: &index::Context,
+) -> index::Edges {
+    let dir_cache = ctx.dirs;
+    let assets_root = ctx.root;
+    let ap_cache = ctx.ap;
+    let mut result = index::Edges::default();
+    let Some(expected) = cands.first() else {
+        return result;
+    };
     let matched_loose = cands.iter().find(|p| dir_cache.loose_path_exists(p));
-    let exists = matched_loose.is_some()
-        || ap_exists(
-            raw,
-            parent,
-            product_root,
-            assets_root,
-            ap_cache,
-            kind,
-            Some(dir_cache),
-        );
-
-    let resolved = matched_loose.unwrap_or(&expected);
-    insert_unique_path(outgoing, outgoing_set, normalize_path(resolved));
+    let archived = if matched_loose.is_none() {
+        cands.iter().find(|p| {
+            let Ok(rel) = p.strip_prefix(assets_root) else {
+                return false;
+            };
+            let pack = rel.components().take(2).collect::<PathBuf>();
+            if ctx.deep
+                && !ctx
+                    .inventory
+                    .archives
+                    .contains(Path::new(&pack.to_string_lossy().to_lowercase()))
+            {
+                return false;
+            }
+            let product = assets_root.join(pack);
+            p.strip_prefix(&product)
+                .is_ok_and(|r| ap_cache.lookup(&product, &r.to_string_lossy()))
+        })
+    } else {
+        None
+    };
+    let exists = matched_loose.is_some() || archived.is_some();
+    let resolved = matched_loose.or(archived).unwrap_or(expected);
+    result.targets.push(path_lower_key(resolved));
 
     if kind == AssetResourceKind::Texture
-        && let Some(loose_target) = matched_loose
+        && let Some(loose_target) = matched_loose.or(archived)
     {
         register_texture_siblings_with(loose_target, Some(dir_cache), |p| {
-            insert_unique_path(outgoing, outgoing_set, p);
+            result.targets.push(path_lower_key(&p));
         });
     }
 
     if !exists {
-        record_broken_ref(kind, expected, parent_file, broken, seen);
+        result.missing.push((kind, expected.clone()));
     }
+    result
 }
 
-fn audit_one_file(
-    file: &Path,
-    folder: &Path,
-    assets_root: &Path,
-    ap_cache: &ApArchiveCache,
-    dir_cache: &DirCache,
-) -> FileAuditOutcome {
-    let metadata = fs::metadata(file).ok();
-    let modified_ms = metadata.as_ref().and_then(modified_millis);
+#[path = "index.rs"]
+mod index;
+#[path = "performance.rs"]
+mod performance;
+#[path = "references.rs"]
+mod references;
+use index::ext;
 
-    // Хэш считается по уже прочитанным байтам — без дополнительного чтения диска.
-    let read = crate::assets::read_serz_xml_with_hash(file)
-        .map(|(xml, hash, size)| (xml, Some(hash), size));
-
-    let (xml, content_hash, content_size) = match read {
-        Ok(value) => value,
-        Err(_) => match fs::read(file) {
-            Ok(bytes) if bytes.starts_with(b"<?xm") => (
-                String::from_utf8_lossy(&bytes).into_owned(),
-                Some(sha256_hex(&bytes)),
-                bytes.len() as u64,
-            ),
-            Ok(bytes) => {
-                let mut outgoing = Vec::new();
-                if file
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
-                {
-                    extract_raw_bin_references_cached(&bytes, file, &mut outgoing, Some(dir_cache));
+fn reach(roots: HashSet<Id>, edges: &Edges) -> HashSet<Id> {
+    let mut queue: VecDeque<_> = roots.iter().cloned().collect();
+    let mut visited = roots;
+    while let Some(p) = queue.pop_front() {
+        if let Some(targets) = edges.get(&p) {
+            for t in targets {
+                if visited.insert(*t) {
+                    queue.push_back(*t)
                 }
-                return FileAuditOutcome {
-                    parent: file.to_path_buf(),
-                    broken: Vec::new(),
-                    outgoing,
-                    content_hash: Some(sha256_hex(&bytes)),
-                    content_size: bytes.len() as u64,
-                    modified_ms,
-                };
             }
-            _ => {
-                return FileAuditOutcome {
-                    parent: file.to_path_buf(),
-                    broken: Vec::new(),
-                    outgoing: Vec::new(),
-                    content_hash: None,
-                    content_size: 0,
-                    modified_ms,
-                };
-            }
-        },
-    };
-
-    let mut broken: Vec<BrokenResourceRef> = Vec::new();
-    let mut seen: HashMap<(AssetResourceKind, PathBuf, PathBuf), usize> = HashMap::new();
-    let mut outgoing: Vec<PathBuf> = Vec::new();
-    let mut outgoing_set: HashSet<PathBuf> = HashSet::new();
-    extract_absolute_blueprint_refs_cached(
-        &xml,
-        file,
-        &mut outgoing,
-        &mut outgoing_set,
-        Some(dir_cache),
-    );
-    extract_xml_cross_section_refs_cached(
-        &xml,
-        file,
-        &mut outgoing,
-        &mut outgoing_set,
-        Some(dir_cache),
-    );
-
-    let parent = file.parent().unwrap_or(folder);
-    let product_root = product_root_for(file, assets_root);
-    let parent_file = file.to_path_buf();
-
-    let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if ext.eq_ignore_ascii_case("bin") {
-        extract_xml_texture_id_refs_cached(
-            &xml,
-            file,
-            &mut outgoing,
-            &mut outgoing_set,
-            &mut broken,
-            &mut seen,
-            &parent_file,
-            ap_cache,
-            Some(dir_cache),
-        );
-        for (kind, raw) in extract_bin_references(&xml, &product_root) {
-            resolve_and_record_ref(
-                &raw,
-                kind,
-                parent,
-                &product_root,
-                assets_root,
-                assets_root,
-                &parent_file,
-                ap_cache,
-                dir_cache,
-                &mut outgoing,
-                &mut outgoing_set,
-                &mut broken,
-                &mut seen,
-            );
-        }
-    } else if ext.eq_ignore_ascii_case("geopcdx") {
-        for raw in extract_geo_texture_references(&xml) {
-            resolve_and_record_ref(
-                &raw,
-                AssetResourceKind::Texture,
-                parent,
-                &product_root,
-                assets_root,
-                parent,
-                &parent_file,
-                ap_cache,
-                dir_cache,
-                &mut outgoing,
-                &mut outgoing_set,
-                &mut broken,
-                &mut seen,
-            );
-        }
-    } else if ext.eq_ignore_ascii_case("xsec") {
-        for raw in extract_xsec_texture_references(&xml) {
-            resolve_and_record_ref(
-                &raw,
-                AssetResourceKind::Texture,
-                parent,
-                &product_root,
-                assets_root,
-                parent,
-                &parent_file,
-                ap_cache,
-                dir_cache,
-                &mut outgoing,
-                &mut outgoing_set,
-                &mut broken,
-                &mut seen,
-            );
         }
     }
-
-    FileAuditOutcome {
-        parent: parent_file,
-        broken,
-        outgoing,
-        content_hash,
-        content_size,
-        modified_ms,
-    }
+    visited
 }
 
-fn is_not_preload(entry: &walkdir::DirEntry) -> bool {
-    !entry
-        .file_name()
-        .to_str()
-        .is_some_and(|n| n.eq_ignore_ascii_case("preload"))
-}
-
-fn record_script_root(
-    script_path: &Path,
-    cache: &mut HashMap<PathBuf, Option<PathBuf>>,
-    scripted_roots: &mut HashSet<PathBuf>,
-) {
-    let Some(parent) = script_path.parent() else {
-        return;
-    };
-    let root = cache
-        .entry(parent.to_path_buf())
-        .or_insert_with(|| find_scripted_component_root(script_path).map(|r| normalize_path(&r)));
-    if let Some(root) = root {
-        scripted_roots.insert(root.clone());
-    }
-}
-
-fn insert_outcome_edges(
-    outcome: &FileAuditOutcome,
-    outgoing_map: &mut HashMap<PathBuf, HashSet<PathBuf>>,
-    incoming_map: &mut HashMap<PathBuf, HashSet<PathBuf>>,
-) {
-    let parent_norm = path_lower_key(&outcome.parent);
-    let set = outgoing_map.entry(parent_norm.clone()).or_default();
-    for t in &outcome.outgoing {
-        let tn = path_lower_key(t);
-        set.insert(tn.clone());
-        incoming_map
-            .entry(tn)
-            .or_default()
-            .insert(parent_norm.clone());
+fn status(
+    path: &Path,
+    kind: AssetResourceKind,
+    parents: Vec<PathBuf>,
+    reason: &str,
+) -> BrokenResourceRef {
+    BrokenResourceRef {
+        parent_file: path.into(),
+        expected_path: path.into(),
+        all_parents: parents,
+        kind,
+        count: 1,
+        reason: reason.into(),
     }
 }
 
@@ -1770,186 +937,279 @@ pub fn audit_folders_with_progress(
     max_concurrent: usize,
     ap_cache: &ApArchiveCache,
     progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
+    deep: bool,
 ) -> (AuditReport, FullAssetGraph) {
+    let cache = crate::app::settings::ap_index_cache_file().with_file_name("auditor-v2");
+    audit(
+        target_folders,
+        assets_root,
+        max_concurrent,
+        ap_cache,
+        progress,
+        deep,
+        &cache,
+    )
+}
+
+fn audit(
+    target_folders: &[PathBuf],
+    assets_root: &Path,
+    max_concurrent: usize,
+    ap_cache: &ApArchiveCache,
+    progress: Option<Arc<dyn Fn(usize, usize) + Send + Sync>>,
+    deep: bool,
+    cache: &Path,
+) -> (AuditReport, FullAssetGraph) {
+    use AssetResourceKind::*;
+    use std::hash::{Hash, Hasher};
+    use std::time::Instant;
+    let start = Instant::now();
+    let mut stats = performance::Performance::default();
+    let counters = performance::Counters::default();
+    let mut inventory = index::Inventory::default();
     let dir_cache = DirCache::new(assets_root);
-
-    let mut files: Vec<PathBuf> = Vec::new();
-    let mut file_set: HashSet<PathBuf> = HashSet::new();
-    let mut all_files: Vec<PathBuf> = Vec::new();
-    let mut all_files_set: HashSet<PathBuf> = HashSet::new();
-    let mut texture_files: Vec<PathBuf> = Vec::new();
-    let mut texture_set: HashSet<PathBuf> = HashSet::new();
-    let mut scripted_component_roots: HashSet<PathBuf> = HashSet::new();
-    let mut script_root_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
-
-    for folder_path in target_folders {
-        for entry in walkdir::WalkDir::new(folder_path)
-            .into_iter()
-            .filter_entry(is_not_preload)
-            .flatten()
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            let owned_path = path.to_path_buf();
-            if all_files_set.insert(owned_path.clone()) {
-                all_files.push(owned_path);
-            }
-            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-                continue;
-            };
-            if ext.eq_ignore_ascii_case("lua") || ext.eq_ignore_ascii_case("out") {
-                record_script_root(path, &mut script_root_cache, &mut scripted_component_roots);
-            } else if ext.eq_ignore_ascii_case("bin")
-                || ext.eq_ignore_ascii_case("geopcdx")
-                || ext.eq_ignore_ascii_case("xsec")
-            {
-                let owned = path.to_path_buf();
-                if file_set.insert(owned.clone()) {
-                    files.push(owned);
-                }
-            } else if ext.eq_ignore_ascii_case("tgpcdx") {
-                let owned = path.to_path_buf();
-                if texture_set.insert(owned.clone()) {
-                    texture_files.push(owned);
-                }
-            }
-        }
+    for provider in &dir_cache.providers {
+        let mut h = std::hash::DefaultHasher::new();
+        provider.hash(&mut h);
+        inventory.providers ^= h.finish();
     }
-
-    // Дополнительные .bin/.geopcdx/.xsec в рамках продукта для полного графа зависимостей
-    let mut extra_files: Vec<PathBuf> = Vec::new();
-    let mut extra_set: HashSet<PathBuf> = HashSet::new();
-    let mut seen_products: HashSet<PathBuf> = HashSet::new();
-    for folder_path in target_folders {
-        let product_root = product_root_for(folder_path, assets_root);
-        if !seen_products.insert(product_root.clone()) {
-            continue;
-        }
-        let should_scan_extra = product_root != *folder_path
-            && product_root != *assets_root
-            && folder_path.starts_with(&product_root);
-        if !should_scan_extra {
-            continue;
-        }
-        for entry in walkdir::WalkDir::new(&product_root)
-            .into_iter()
-            .filter_entry(is_not_preload)
-            .flatten()
-        {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-                continue;
-            };
-            if (ext.eq_ignore_ascii_case("bin")
-                || ext.eq_ignore_ascii_case("geopcdx")
-                || ext.eq_ignore_ascii_case("xsec"))
-                && !target_folders.iter().any(|tf| path.starts_with(tf))
-            {
-                let owned = path.to_path_buf();
-                if extra_set.insert(owned.clone()) {
-                    extra_files.push(owned);
-                }
-            } else if ext.eq_ignore_ascii_case("lua") || ext.eq_ignore_ascii_case("out") {
-                record_script_root(path, &mut script_root_cache, &mut scripted_component_roots);
-            }
-        }
-    }
-
-    // Файлы, которые аудитор не разбирает (текстуры, скрипты, прочие ресурсы),
-    // но для которых тоже нужен SHA-256 для поиска дублей.
-    let to_hash: Vec<PathBuf> = all_files
-        .into_iter()
-        .filter(|p| !file_set.contains(p))
-        .collect();
-
-    let threads = max_concurrent.max(1);
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
+        .num_threads(max_concurrent.max(1))
         .build()
-        .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().unwrap());
-
-    let processed = Arc::new(AtomicUsize::new(0));
-    let total_files = files.len() + to_hash.len();
-
-    let results: Vec<FileAuditOutcome> = pool.install(|| {
-        files
-            .par_iter()
-            .map(|f| {
-                let r = audit_one_file(f, assets_root, assets_root, ap_cache, &dir_cache);
-                let done = processed.fetch_add(1, AtomicOrdering::Relaxed) + 1;
-                if let Some(cb) = &progress
-                    && total_files > 0
-                    && (done == total_files || done.is_multiple_of(10))
-                {
-                    cb(done, total_files);
-                }
-                r
-            })
-            .collect()
-    });
-
-    let mut broken_all: Vec<BrokenResourceRef> = Vec::new();
-    let mut outgoing_map: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
-    let mut incoming_map: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+        .unwrap();
+    let selected: Vec<_> = target_folders.iter().map(|p| path_lower_key(p)).collect();
+    let inside = |p: &Path| selected.iter().any(|d| p.starts_with(d));
+    let roots = if deep {
+        vec![assets_root.to_owned()]
+    } else {
+        let mut roots: Vec<_> = target_folders
+            .iter()
+            .map(|p| product_root_for(p, assets_root))
+            .collect();
+        roots.sort();
+        roots.dedup();
+        let copy = roots.clone();
+        roots.retain(|p| !copy.iter().any(|q| q != p && p.starts_with(q)));
+        roots
+    };
     let mut content_cache = FileContentCache::default();
-
-    for r in results {
-        insert_outcome_edges(&r, &mut outgoing_map, &mut incoming_map);
-        if let (Some(hash), Some(modified_ms)) = (r.content_hash.as_ref(), r.modified_ms) {
-            content_cache.insert(&r.parent, r.content_size, modified_ms, hash.clone());
+    let mut products: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    let mut candidates = vec![];
+    let mut files_on_disk = HashSet::new();
+    let mut errors = vec![];
+    let mut blueprints = vec![];
+    let mut to_hash = vec![];
+    let mut total = 0;
+    for root in roots {
+        for result in walkdir::WalkDir::new(root) {
+            let entry = match result {
+                Ok(e) => e,
+                Err(e) => {
+                    errors.push(status(
+                        e.path().unwrap_or(assets_root),
+                        Unchecked,
+                        vec![],
+                        &e.to_string(),
+                    ));
+                    continue;
+                }
+            };
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let p = entry.path();
+            let e = ext(p);
+            if deep {
+                inventory.observe(assets_root, p, e == "ap");
+            }
+            if deep && !index::supported(&e) && e != "ap" && e != "tgpcdx" {
+                continue;
+            }
+            let key = path_lower_key(p);
+            let local = inside(&key);
+            if local && !deep && !index::supported(&e) && e != "ap" {
+                to_hash.push(p.to_owned())
+            }
+            if local && matches!(e.as_str(), "bin" | "geopcdx" | "xsec" | "tgpcdx") {
+                files_on_disk.insert(key);
+                if e != "bin" {
+                    candidates.push(p.to_owned())
+                }
+            }
+            if e == "ap" || index::supported(&e) {
+                let product = assets_root.join(
+                    p.strip_prefix(assets_root)
+                        .unwrap_or(p)
+                        .parent()
+                        .unwrap_or(Path::new(""))
+                        .components()
+                        .take(2)
+                        .collect::<PathBuf>(),
+                );
+                products.entry(product).or_default().push(p.to_owned());
+                total += 1;
+            }
         }
-        broken_all.extend(r.broken);
     }
-
-    let extra_outcomes: Vec<FileAuditOutcome> = pool.install(|| {
-        extra_files
-            .par_iter()
-            .map(|f| audit_one_file(f, assets_root, assets_root, ap_cache, &dir_cache))
-            .collect()
-    });
-    for outcome in &extra_outcomes {
-        insert_outcome_edges(outcome, &mut outgoing_map, &mut incoming_map);
-        if let (Some(hash), Some(modified_ms)) =
-            (outcome.content_hash.as_ref(), outcome.modified_ms)
+    stats.walk = start.elapsed();
+    let graph_start = Instant::now();
+    total += to_hash.len();
+    let processed = AtomicUsize::new(0);
+    let tick = || {
+        let n = processed.fetch_add(1, AtomicOrdering::Relaxed) + 1;
+        if let Some(cb) = &progress
+            && (n == total || n.is_multiple_of(100))
         {
-            content_cache.insert(
-                &outcome.parent,
-                outcome.content_size,
-                modified_ms,
-                hash.clone(),
-            );
+            cb(n, total)
+        }
+    };
+    let mut nodes = indexmap::IndexSet::<PathBuf>::new();
+    let mut outgoing_map = Edges::new();
+    let mut incoming_map = Edges::new();
+    let mut roots = HashSet::new();
+    let mut indirect_models = HashSet::new();
+    let mut broken_all = vec![];
+    let mut scripts: HashMap<PathBuf, HashMap<String, PathBuf>> = HashMap::new();
+    let mut failed = HashSet::new();
+    let mut incomplete = !errors.is_empty();
+    let mut script_consumers = HashSet::new();
+    let disk = deep.then(|| {
+        let _ = fs::create_dir_all(cache);
+        cache
+    });
+    let ctx = index::Context {
+        deep,
+        inventory: &inventory,
+        root: assets_root,
+        dirs: &dir_cache,
+        ap: ap_cache,
+    };
+    let mut products = products.into_iter();
+    // Bound live shards independently of the size of the library.
+    loop {
+        let batch: Vec<_> = products.by_ref().take(max_concurrent.clamp(1, 4)).collect();
+        if batch.is_empty() {
+            break;
+        }
+        let reading = Instant::now();
+        let loaded: Vec<_> = pool.install(|| {
+            batch
+                .into_par_iter()
+                .map(|(product, paths)| {
+                    let sources = index::load(&product, &paths, disk, &tick, &counters, Some(&ctx));
+                    (product, sources)
+                })
+                .collect()
+        });
+        stats.index += reading.elapsed();
+        for (product, sources) in loaded {
+            let product_key = path_lower_key(&product);
+            for source in sources {
+                let p = source.path;
+                let key = path_lower_key(&p);
+                let local = inside(&key);
+                if local
+                    && let Some(hash) = source.hash
+                    && let Ok(meta) = fs::metadata(&p)
+                    && let Some(time) = modified_millis(&meta)
+                {
+                    content_cache.insert(&p, meta.len(), time, hash)
+                }
+                let e = ext(&p);
+                let script = matches!(e.as_str(), "lua" | "out" | "outz");
+                if let Some(profile) = source.profile {
+                    if let Some(conflict) = profile.conflict {
+                        // References were decoded successfully. Keep the graph usable.
+                        errors.push(status(&p, Unchecked, vec![], &conflict));
+                    } else if local && !profile.class.is_empty() {
+                        blueprints.push(status(&p, Blueprint, vec![], &profile.class));
+                    }
+                }
+                if source.failed {
+                    failed.insert(key.clone());
+                    if !script {
+                        incomplete = true
+                    }
+                    errors.push(status(
+                        &p,
+                        Unchecked,
+                        vec![],
+                        source.detail.as_deref().unwrap_or("Read or decode failed"),
+                    ));
+                }
+                if script {
+                    scripts.entry(product_key.clone()).or_default();
+                    for token in source.tokens {
+                        let mut parts = token.split('\\').filter(|s| !s.is_empty());
+                        let (scope, stem) = match (parts.next(), parts.next(), parts.next()) {
+                            (Some(provider), Some(pack), Some(_))
+                                if dir_cache.has_provider(provider) && pack != ".." =>
+                            {
+                                (
+                                    path_lower_key(&assets_root.join(provider).join(pack)),
+                                    Path::new(&token)
+                                        .file_stem()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                )
+                            }
+                            _ if token.contains('\\') => continue,
+                            _ => (product_key.clone(), token),
+                        };
+                        scripts
+                            .entry(scope)
+                            .or_default()
+                            .entry(stem)
+                            .or_insert_with(|| p.clone());
+                    }
+                    continue;
+                }
+                let Some(edges) = source.edges else { continue };
+                let id = nodes.insert_full(key).0;
+                if e == "bin" {
+                    roots.insert(id);
+                } else if !local && matches!(e.as_str(), "geopcdx" | "xsec") {
+                    indirect_models.insert(p.clone());
+                }
+                if edges.script {
+                    script_consumers.insert(product_key.clone());
+                }
+                if local {
+                    let mut seen = HashMap::new();
+                    for (kind, path) in edges.missing {
+                        record_broken_ref(kind, path, &p, &mut broken_all, &mut seen);
+                    }
+                }
+                for target in edges.targets {
+                    let keep = local || inside(&target);
+                    let tid = nodes.insert_full(target).0;
+                    if keep {
+                        incoming_map.entry(tid).or_default().insert(id);
+                    }
+                    outgoing_map.entry(id).or_default().insert(tid);
+                }
+            }
         }
     }
+    drop(inventory.products);
+    drop(dir_cache);
 
-    // Дочитываем и хэшируем файлы, которые не участвовали в разборе зависимостей.
-    let hashed_extra: Vec<(PathBuf, u64, u64, String)> = pool.install(|| {
+    let hash_start = Instant::now();
+    let hashes: Vec<_> = pool.install(|| {
         to_hash
             .par_iter()
-            .filter_map(|path| {
-                let done = processed.fetch_add(1, AtomicOrdering::Relaxed) + 1;
-                if let Some(cb) = &progress
-                    && total_files > 0
-                    && (done == total_files || done.is_multiple_of(10))
-                {
-                    cb(done, total_files);
-                }
-
-                let metadata = fs::metadata(path).ok()?;
-                let modified_ms = modified_millis(&metadata)?;
-                let hash = sha256_file(path).ok()?;
-                Some((path.clone(), metadata.len(), modified_ms, hash))
+            .filter_map(|p| {
+                tick();
+                let meta = fs::metadata(p).ok()?;
+                Some((p, meta.len(), modified_millis(&meta)?, sha256_file(p).ok()?))
             })
             .collect()
     });
-    for (path, size, modified_ms, hash) in hashed_extra {
-        content_cache.insert(&path, size, modified_ms, hash);
+    for (p, size, time, hash) in hashes {
+        content_cache.insert(p, size, time, hash)
     }
-
+    stats.hash = hash_start.elapsed();
     // Регистронезависимая дедупликация битых ссылок
     let mut deduped: Vec<BrokenResourceRef> = Vec::with_capacity(broken_all.len());
     let mut seen: HashMap<(AssetResourceKind, PathBuf), usize> = HashMap::new();
@@ -1981,91 +1241,136 @@ pub fn audit_folders_with_progress(
         }
     }
 
-    // Достижимость от живых корней (.bin) — Mark-and-Sweep
-    let mut visited: HashSet<PathBuf> = HashSet::new();
-    let mut queue: VecDeque<PathBuf> = VecDeque::new();
-    for f in files.iter().chain(extra_files.iter()) {
-        if f.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
-        {
-            let nf = path_lower_key(f);
-            if visited.insert(nf.clone()) {
-                queue.push_back(nf);
+    let visited = reach(roots, &outgoing_map);
+    let mut external = HashSet::new();
+    let base = path_lower_key(assets_root);
+    let product_of = |p: &Path| -> PathBuf {
+        p.strip_prefix(&base)
+            .unwrap_or(p)
+            .components()
+            .take(2)
+            .collect()
+    };
+    for (p, targets) in &outgoing_map {
+        if !visited.contains(p) {
+            continue;
+        }
+        let product = product_of(&nodes[*p]);
+        for t in targets {
+            if product_of(&nodes[*t]) != product {
+                external.insert(*t);
             }
         }
     }
-    while let Some(cur) = queue.pop_front() {
-        if let Some(targets) = outgoing_map.get(&cur) {
-            for t in targets {
-                if visited.insert(t.clone()) {
-                    queue.push_back(t.clone());
-                }
-            }
-        }
-    }
-
-    // Поиск неиспользуемых ресурсов (сирот)
-    let scripted_roots_lower: Vec<PathBuf> = scripted_component_roots
-        .iter()
-        .map(|root| PathBuf::from(root.to_string_lossy().to_lowercase()))
-        .collect();
-
-    for f in files.iter().chain(texture_files.iter()) {
-        let Some(ext) = f.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        let is_geo_or_tex =
-            ext.eq_ignore_ascii_case("geopcdx") || ext.eq_ignore_ascii_case("tgpcdx");
-        if !is_geo_or_tex && !ext.eq_ignore_ascii_case("xsec") {
+    let external = reach(external, &outgoing_map);
+    let mut dynamic = HashSet::new();
+    let mut evidence = HashMap::new();
+    let mut uncertain = HashSet::new();
+    // A runtime-switched mesh outside the selection can own a texture inside it.
+    for p in candidates.iter().chain(indirect_models.iter()) {
+        let key = path_lower_key(p);
+        let id = nodes.insert_full(key.clone()).0;
+        if visited.contains(&id) {
             continue;
         }
-        let nf = path_lower_key(f);
-        if visited.contains(&nf) {
-            continue;
-        }
-        let product_root = product_root_for(f, assets_root);
-        let rel_product = f
-            .strip_prefix(&product_root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| f.to_string_lossy().replace('\\', "/"));
-        if ap_cache.lookup(&product_root, &rel_product) {
-            continue;
-        }
-        if is_geo_or_tex && scripted_roots_lower.iter().any(|root| nf.starts_with(root)) {
-            continue;
-        }
-        if is_dynamic_runtime_asset(f) {
-            continue;
-        }
-        deduped.push(BrokenResourceRef {
-            parent_file: f.clone(),
-            all_parents: vec![f.clone()],
-            expected_path: f.clone(),
-            kind: AssetResourceKind::Unused,
-            count: 1,
+        let product = assets_root.join(
+            p.strip_prefix(assets_root)
+                .unwrap_or(p)
+                .components()
+                .take(2)
+                .collect::<PathBuf>(),
+        );
+        let rel = p.strip_prefix(&product).unwrap_or(p).to_string_lossy();
+        let scope = path_lower_key(&product);
+        let tokens = scripts.get(&scope);
+        let stem = key.file_stem().unwrap_or_default().to_string_lossy();
+        let matched = tokens.and_then(|m| {
+            stem.char_indices()
+                .map(|(i, _)| i)
+                .chain([stem.len()])
+                .rev()
+                .find_map(|i| m.get(&stem[..i]))
         });
+        if let Some(script) = matched {
+            evidence.insert(key.clone(), script.clone());
+            let sid = nodes.insert_full(path_lower_key(script)).0;
+            incoming_map.entry(id).or_default().insert(sid);
+            outgoing_map.entry(sid).or_default().insert(id);
+            dynamic.insert(id);
+        } else if is_dynamic_runtime_asset(p)
+            || ((!deep || inventory.archives.contains(&product_of(&key)))
+                && ap_cache.lookup(&product, &rel))
+        {
+            dynamic.insert(id);
+        } else if tokens.is_some() || script_consumers.contains(&scope) {
+            uncertain.insert(id);
+        }
     }
-
-    let files_on_disk: HashSet<PathBuf> = files
-        .iter()
-        .chain(texture_files.iter())
-        .chain(extra_files.iter())
-        .map(|f| path_lower_key(f))
-        .collect();
-
+    drop(scripts);
+    drop(indirect_models);
+    drop(script_consumers);
+    let dynamic = reach(dynamic, &outgoing_map);
+    let uncertain = reach(uncertain, &outgoing_map);
+    deduped.extend(errors);
+    deduped.append(&mut blueprints);
+    for p in candidates {
+        let key = path_lower_key(&p);
+        if failed.contains(&key) {
+            continue;
+        }
+        let id = nodes.get_index_of(&key).unwrap();
+        let (kind, reason) = if external.contains(&id) {
+            (External, "Referenced from another product")
+        } else if visited.contains(&id) {
+            (Used, "Reachable from a blueprint")
+        } else if dynamic.contains(&id) {
+            (
+                Dynamic,
+                if evidence.contains_key(&key) {
+                    "Script string or prefix"
+                } else {
+                    "Runtime family, archive override or dynamic dependency"
+                },
+            )
+        } else if incomplete {
+            (Possible, "Incomplete index: see analysis errors")
+        } else if uncertain.contains(&id) {
+            (Possible, "Script in product; runtime use unresolved")
+        } else if !deep {
+            (Possible, "Quick scan: external references unchecked")
+        } else {
+            (Unused, "No reference found in indexed Assets")
+        };
+        let parents = if let Some(script) = evidence.remove(&key) {
+            vec![script]
+        } else {
+            incoming_map
+                .get(&id)
+                .map(|s| s.iter().map(|&i| nodes[i].clone()).collect())
+                .unwrap_or_default()
+        };
+        deduped.push(status(&p, kind, parents, reason));
+    }
+    outgoing_map
+        .retain(|p, targets| inside(&nodes[*p]) || targets.iter().any(|t| inside(&nodes[*t])));
+    drop(visited);
+    drop(external);
+    drop(uncertain);
+    drop(dynamic);
     let mut missing_files: HashSet<PathBuf> = HashSet::new();
     let mut dead_files: HashSet<PathBuf> = HashSet::new();
     for b in &deduped {
-        let ep = path_lower_key(&b.expected_path);
         if b.kind == AssetResourceKind::Unused {
-            dead_files.insert(ep);
-        } else {
-            missing_files.insert(ep);
+            dead_files.insert(path_lower_key(&b.expected_path));
+        } else if b.kind.missing() {
+            missing_files.insert(path_lower_key(&b.expected_path));
         }
     }
 
+    let outgoing_map = Arc::new(outgoing_map);
+    let nodes = Arc::new(nodes);
     let full_graph = FullAssetGraph {
+        paths: nodes.clone(),
         files_on_disk,
         forward_edges: outgoing_map.clone(),
         missing_files,
@@ -2073,10 +1378,17 @@ pub fn audit_folders_with_progress(
         content_cache: Arc::new(content_cache),
     };
 
+    ap_cache.flush_deferred();
+    stats.graph = graph_start
+        .elapsed()
+        .saturating_sub(stats.index + stats.hash);
+    stats.finish(counters, start);
     (
         AuditReport {
+            stats,
             broken_references: deduped,
             dependency_graph: DependencyGraph {
+                paths: nodes,
                 outgoing: outgoing_map,
                 incoming: incoming_map,
             },
@@ -2085,10 +1397,17 @@ pub fn audit_folders_with_progress(
     )
 }
 
-pub fn filter_items(items: &mut Vec<BrokenResourceRef>, filter: Option<AssetResourceKind>) {
-    if let Some(kind) = filter {
-        items.retain(|item| item.kind == kind);
-    }
+pub fn filter_items(items: &[BrokenResourceRef], filter: Option<AssetResourceKind>) -> Vec<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            filter.map_or(item.kind != AssetResourceKind::Blueprint, |kind| {
+                item.kind == kind || kind == AssetResourceKind::Missing && item.kind.missing()
+            })
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 fn cmp_path_ignore_ascii_case(a: &Path, b: &Path) -> Ordering {
@@ -2099,10 +1418,18 @@ fn cmp_path_ignore_ascii_case(a: &Path, b: &Path) -> Ordering {
         .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
-pub fn sort_items(items: &mut [BrokenResourceRef], col: usize, asc: bool) {
-    items.sort_by(|a, b| {
+pub fn sort_items(items: &[BrokenResourceRef], indices: &mut [usize], col: usize, asc: bool) {
+    indices.sort_by(|&i, &j| {
+        let (a, b) = (&items[i], &items[j]);
         let cmp = match col {
             0 => (a.kind as usize).cmp(&(b.kind as usize)),
+            1 if a.kind == AssetResourceKind::Blueprint
+                && b.kind == AssetResourceKind::Blueprint =>
+            {
+                a.reason
+                    .cmp(&b.reason)
+                    .then_with(|| a.parent_file.cmp(&b.parent_file))
+            }
             1 => cmp_path_ignore_ascii_case(&a.expected_path, &b.expected_path),
             _ => cmp_path_ignore_ascii_case(&a.parent_file, &b.parent_file),
         };
@@ -2128,12 +1455,14 @@ mod tests {
         let xsec = scenery.join("orphan.xsec");
         fs::write(&xsec, b"<cHcCrossSection />").unwrap();
 
-        let (report, graph) = audit_folders_with_progress(
+        let (report, graph) = audit(
             std::slice::from_ref(&product),
             &assets,
             1,
             &ApArchiveCache::new(),
             None,
+            true,
+            &dir.path().join("cache"),
         );
 
         let unused: HashSet<&Path> = report
@@ -2174,12 +1503,14 @@ mod tests {
         let plain_content = b"some text";
         fs::write(&plain, plain_content).unwrap();
 
-        let (_report, graph) = audit_folders_with_progress(
+        let (_report, graph) = audit(
             std::slice::from_ref(&product),
             &assets,
             1,
             &ApArchiveCache::new(),
             None,
+            false,
+            &dir.path().join("cache"),
         );
 
         for (path, content) in [
@@ -2199,3 +1530,11 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/auditor.rs"]
+mod parser_tests;
+
+#[cfg(test)]
+#[path = "audit_tests.rs"]
+mod audit_tests;

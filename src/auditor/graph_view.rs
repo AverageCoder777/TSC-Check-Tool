@@ -377,11 +377,12 @@ pub fn generate_full_directory_graph(
     let mut edges: Vec<FullGraphEdge> = Vec::with_capacity(edge_cap);
     let mut seen_edges: HashSet<(usize, usize)> = HashSet::with_capacity(edge_cap);
 
-    for (src, dsts) in &graph.forward_edges {
-        let Some(&src_idx) = path_to_idx.get(src.as_path()) else {
+    for (src, dsts) in graph.forward_edges.iter() {
+        let Some(&src_idx) = path_to_idx.get(graph.paths[*src].as_path()) else {
             continue;
         };
         for dst in dsts {
+            let dst=&graph.paths[*dst];
             let Some(&dst_idx) = path_to_idx.get(dst.as_path()) else {
                 continue;
             };
