@@ -22,6 +22,7 @@ static CATALOG: LazyLock<HashMap<&str, Names>> = LazyLock::new(|| {
 pub(crate) struct Profile {
     pub class: String,
     pub conflict: Option<String>,
+    pub issues: Vec<super::structure::Issue>,
 }
 
 #[derive(Default)]
@@ -34,13 +35,19 @@ pub(crate) struct Inspector {
     field: String,
     pub(super) keys: BTreeSet<String>,
     result: Profile,
+    validator: super::structure::Validator,
 }
 
 impl Inspector {
     pub fn observe(&mut self, event: &FieldEvent) {
+        self.validator.observe(event);
+        self.observe_class(event);
+    }
+    pub fn observe_class(&mut self, event: &FieldEvent) {
         use FieldEvent::*;
         let name = match event {
-            Start(n) | Field(n) | Value(n, _) => n,
+            CountMismatch(..) => return,
+            Start(n) | Field(n, _) | Value(n, _, _) => n,
             End => {
                 self.depth -= 1;
                 return;
@@ -168,6 +175,7 @@ impl Inspector {
                 self.result.conflict = Some(format!("Unverified blueprint: {class}"));
             }
         }
+        self.result.issues = self.validator.issues;
         self.result
     }
 }

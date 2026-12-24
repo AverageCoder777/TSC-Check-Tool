@@ -146,7 +146,7 @@ fn run_sync_loop(
             return Ok(msg);
         }
 
-        match compile_checked(binary_path, &final_xml) {
+        match compile_edit(binary_path, &final_xml, Some(initial_xml)) {
             Ok(bytes) => {
                 let backup = create_backup_file(binary_path)?;
                 if let Err(e) = write_binary_atomic(binary_path, &bytes) {
@@ -177,27 +177,126 @@ fn run_sync_loop(
     }
 }
 
+#[cfg(test)]
 fn compile_checked(path: &Path, xml: &str) -> Result<Vec<u8>, String> {
+    compile_edit(path, xml, None)
+}
+
+fn compile_edit(path: &Path, xml: &str, original: Option<&str>) -> Result<Vec<u8>, String> {
     if xml.contains(crate::common::serz::INCOMPLETE) {
         return Err(incomplete_warning());
     }
+    if has_extension_ignore_ascii_case(path, "bin") {
+        let issues = crate::common::serz::structure::check_xml(xml)?;
+        let errors = issues
+            .iter()
+            .filter(|i| !i.warning)
+            .map(|i| i.guidance())
+            .collect::<Vec<_>>();
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+    }
     let bytes = compile_xml_for_target(path, xml)?;
-    SerzReader::new(&bytes).parse().map_err(|error| {
+    let verified = SerzReader::new(&bytes).parse().map_err(|error| {
         crate::gettext!(
             "Serialization error: generated binary is corrupted: {}",
             error
         )
     })?;
+    check_links(&verified, original)?;
+    drop(verified);
+    if has_extension_ignore_ascii_case(path, "bin") {
+        let mut inspector = crate::common::serz::blueprint::Inspector::default();
+        SerzReader::new(&bytes).visit_fields(|event| inspector.observe_class(&event))?;
+        if let Some(reason) = inspector.finish(false).conflict {
+            return Err(crate::gettext!(
+                "Cannot verify the object type ({}).",
+                reason
+            ));
+        }
+    }
     Ok(bytes)
+}
+
+// Only reject new ambiguities. Existing add-ons can reuse IDs or
+// contain external references. Never change identity on the user's behalf.
+fn check_links(tree: &SerzNode, original: Option<&str>) -> Result<(), String> {
+    use std::collections::BTreeMap;
+    #[derive(Default)]
+    struct Links {
+        ids: BTreeMap<u32, usize>,
+        refs: BTreeMap<u32, usize>,
+    }
+    impl Links {
+        fn collect(&mut self, node: &SerzNode) {
+            match node {
+                SerzNode::Element { id, children, .. } => {
+                    if *id != 0 {
+                        *self.ids.entry(*id).or_default() += 1;
+                    }
+                    for child in children {
+                        self.collect(child);
+                    }
+                }
+                SerzNode::Reference { target_id, .. } if *target_id != 0 => {
+                    *self.refs.entry(*target_id).or_default() += 1;
+                }
+                _ => (),
+            }
+        }
+        fn problems(&self) -> BTreeMap<(u32, bool), usize> {
+            let mut out = BTreeMap::new();
+            for (&id, &n) in &self.ids {
+                if n > 1 {
+                    out.insert((id, true), n);
+                }
+            }
+            for (&id, &n) in &self.refs {
+                if !self.ids.contains_key(&id) {
+                    out.insert((id, false), n);
+                }
+            }
+            out
+        }
+    }
+    let mut links = Links::default();
+    links.collect(tree);
+    let problems = links.problems();
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let mut before = Links::default();
+    if let Some((tree, _)) = original.and_then(|s| SerzNode::from_xml_str(s).ok()) {
+        before.collect(&tree);
+    }
+    let old = before.problems();
+    for ((id, duplicate), n) in problems {
+        if old.get(&(id, duplicate)).copied().unwrap_or_default() >= n {
+            continue;
+        }
+        return Err(if duplicate {
+            crate::gettext!(
+                "Duplicate d:id {}. Check copied elements and their references.",
+                id
+            )
+        } else {
+            crate::gettext!(
+                "No target for ref {}. Restore the element or correct the reference.",
+                id
+            )
+        });
+    }
+    Ok(())
 }
 
 fn ask_retry_on_xml_error(err: &str) -> bool {
     let prompt = crate::gettext!(
-        "An XML syntax error has been detected:\n{0}\n\nOpen the editor again to fix the error?\n(If you click 'No', the file will remain saved as XML next to the original, and the binary will not be affected)",
+        "XML validation failed:\n{0}\n\nOpen the editor again to fix the error?\n(If you click 'No', the file will remain saved as XML next to the original, and the binary will not be affected)",
         err
     );
     rfd::MessageDialog::new()
-        .set_title(crate::gettext!("XML syntax error"))
+        .set_title(crate::gettext!("XML validation failed"))
         .set_description(&prompt)
         .set_buttons(rfd::MessageButtons::YesNo)
         .set_level(rfd::MessageLevel::Warning)
@@ -377,7 +476,7 @@ fn resolve_temp_xml(
     };
 
     if regenerate {
-        let xml = if uses_structured_serz_xml(binary_asset_path) {
+        let mut xml = if uses_structured_serz_xml(binary_asset_path) {
             let raw = fs::read(binary_asset_path).map_err(|e| {
                 crate::gettext!("Failed to read {}: {}", binary_asset_path.display(), e)
             })?;
@@ -391,6 +490,9 @@ fn resolve_temp_xml(
         } else {
             read_serz_xml(binary_asset_path).map_err(|e| e.to_string())?
         };
+        if has_extension_ignore_ascii_case(binary_asset_path, "bin") {
+            crate::common::serz::structure::associate(&mut xml);
+        }
         fs::write(temp_xml_path, &xml)
             .map_err(|e| crate::gettext!("Failed to write {}: {}", temp_xml_path.display(), e))?;
         Ok(Some(xml))

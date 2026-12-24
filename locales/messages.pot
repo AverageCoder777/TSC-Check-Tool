@@ -3096,3 +3096,105 @@ msgstr ""
 
 msgid "Unknown BIN object type."
 msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Structure warnings"
+msgstr ""
+
+msgid "Structure warning"
+msgstr ""
+
+msgid "Misplaced element"
+msgstr ""
+
+msgid "Duplicate element"
+msgstr ""
+
+msgid "Missing required element"
+msgstr ""
+
+msgid "Unexpected element order"
+msgstr ""
+
+msgid "Unexpected d:type"
+msgstr ""
+
+msgid "Invalid property value"
+msgstr ""
+
+msgid "Unrecognized element"
+msgstr ""
+
+msgid "line {}"
+msgstr ""
+
+msgid "Expected {}"
+msgstr ""
+
+msgid "XML validation failed"
+msgstr ""
+
+msgid "XML validation failed:\n{0}\n\nOpen the editor again to fix the error?\n(If you click 'No', the file will remain saved as XML next to the original, and the binary will not be affected)"
+msgstr ""
+
+msgid "Inside iBlueprintLibrary-cAbsoluteBlueprintID, put the path in a separate <BlueprintID d:type=\"cDeltaString\">…</BlueprintID> immediately after </BlueprintSetID>. Only Provider and Product belong inside iBlueprintLibrary-cBlueprintSetID. Check both for stray line breaks (&#13;). Verify the path against the original asset."
+msgstr ""
+
+msgid "Find the parent of the missing element in the path above. Compare it with an intact object of the same class. Restore the missing element and its value from the original. Do not invent IDs or paths."
+msgstr ""
+
+msgid "Compare both occurrences, including IDs and nested data. Keep the one confirmed by the original. If the contents differ, do not delete either blindly."
+msgstr ""
+
+msgid "Check where the parent section closes. Compare the full path with the expected location. If the element is misplaced, move the entire block including its closing tag and verify both parents."
+msgstr ""
+
+msgid "Compare the order of sibling elements with an intact file of this version. Some versions use a different order. Leave working variants alone."
+msgstr ""
+
+msgid "Check d:type and the value together. A node is a container with child tags, without a scalar d:type. Compare with the same field in a working object before editing."
+msgstr ""
+
+msgid "Keep the declared type. Check the numeric range, decimal point and extra characters. For bool use 0, 1, true or false."
+msgstr ""
+
+msgid "Check the spelling and parent tag against the same add-on. An unfamiliar element may be a valid extension. Do not remove it solely because it is absent from the template."
+msgstr ""
+
+msgid "After changing the number of direct children, update d:serz_ver on the affected containers. Save the XML, close its tab and run the audit again."
+msgstr ""
+
+msgid "Find ChildName “{}”. Replace only the outer <BlueprintID> block between </ChildName> and <Matrix>. The example uses the nested path and removes the misplaced texture wrappers. Keep the render component, matrix and child ID unchanged. Verify the target before saving."
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "How to fix"
+msgstr ""
+
+msgctxt "FolderAuditorWindow"
+msgid "Copy XML example"
+msgstr ""
+
+msgid "XML example copied"
+msgstr ""
+
+msgid "Save the XML, close its tab and run the audit again. SERZ counts are recalculated automatically."
+msgstr ""
+
+msgid "Missing d:elementType in <{}>"
+msgstr ""
+
+msgid "Text outside a typed property. Check d:type or d:elementType."
+msgstr ""
+
+msgid "Incorrect d:serz_ver"
+msgstr ""
+
+msgid "Check the direct children for missing or duplicate tags. Recompiling the edited XML recalculates the count."
+msgstr ""
+
+msgid "Duplicate d:id {}. Check copied elements and their references."
+msgstr ""
+
+msgid "No target for ref {}. Restore the element or correct the reference."
+msgstr ""

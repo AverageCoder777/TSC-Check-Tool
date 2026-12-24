@@ -182,6 +182,9 @@ pub(crate) fn plan(raw: &[u8]) -> Result<Plan, String> {
             reason
         ));
     }
+    if let Some(issue) = profile.issues.first() {
+        return Err(issue.message());
+    }
     let xml = tracks_bin_to_xml(&bytes)?;
     for event in xml::reader::EventReader::from_str(&xml) {
         event.map_err(|e| e.to_string())?;

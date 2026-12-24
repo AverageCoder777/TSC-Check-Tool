@@ -49,7 +49,7 @@ export enum AuditorFilter {
     script,
     sound,
     child-blueprint,
-    unused, missing,used,external,dynamic,possible,unchecked,blueprints,
+    unused, missing,used,external,dynamic,possible,unchecked,blueprints,warnings,
 }
 
 export struct RouteItem {
@@ -1994,6 +1994,11 @@ export component FolderAuditorWindow inherits AppWindow {
     in property <string> selected-path;
     in property <string> selected-reason;
     in property <string> technical-error;
+    in property <bool> structural-issue;
+    in property <string> xml-example;
+    in property <string> example-guide;
+    callback request-example();
+    callback copy-example();
     in-out property <bool> details-expanded: false;
     callback edit-source();
     callback copy-source();
@@ -2004,9 +2009,10 @@ export component FolderAuditorWindow inherits AppWindow {
     in property <int> count-possible;
     in property <int> count-unchecked;
     in property <int> count-blueprints;
+    in property <int> count-warnings;
     in property <int> count-animation;
     property <[AuditorFilter]> statuses: [AuditorFilter.all, AuditorFilter.missing, AuditorFilter.unused,
-        AuditorFilter.possible, AuditorFilter.unchecked, AuditorFilter.used, AuditorFilter.external, AuditorFilter.dynamic, AuditorFilter.blueprints];
+        AuditorFilter.possible, AuditorFilter.unchecked, AuditorFilter.used, AuditorFilter.external, AuditorFilter.dynamic, AuditorFilter.blueprints, AuditorFilter.warnings];
     property <[AuditorFilter]> types: [AuditorFilter.missing, AuditorFilter.geometry, AuditorFilter.texture,
         AuditorFilter.animation, AuditorFilter.sound, AuditorFilter.script, AuditorFilter.child-blueprint];
 
@@ -2131,7 +2137,8 @@ export component FolderAuditorWindow inherits AppWindow {
                     @tr("Used") + "  (" + root.count-used + ")",
                     @tr("External") + "  (" + root.count-external + ")",
                     @tr("Dynamic") + "  (" + root.count-dynamic + ")",
-                    @tr("Blueprint types") + "  (" + root.count-blueprints + ")"
+                    @tr("Blueprint types") + "  (" + root.count-blueprints + ")",
+                    @tr("Structure warnings") + "  (" + root.count-warnings + ")"
                 ];
                 current-index: root.current-filter == AuditorFilter.all ? 0
                     : root.current-filter == AuditorFilter.unused ? 2
@@ -2140,7 +2147,8 @@ export component FolderAuditorWindow inherits AppWindow {
                     : root.current-filter == AuditorFilter.used ? 5
                     : root.current-filter == AuditorFilter.external ? 6
                     : root.current-filter == AuditorFilter.dynamic ? 7
-                    : root.current-filter == AuditorFilter.blueprints ? 8 : 1;
+                    : root.current-filter == AuditorFilter.blueprints ? 8
+                    : root.current-filter == AuditorFilter.warnings ? 9 : 1;
                 selected(value) => { root.filter-changed(root.statuses[self.current-index]); }
             }
 
@@ -2351,15 +2359,22 @@ export component FolderAuditorWindow inherits AppWindow {
                     color: #e5e7eb;
                     font-size: 13px;
                 }
+                if root.details-expanded && root.xml-example != "": Button {
+                    text: @tr("Copy XML example");
+                    clicked => { root.copy-example(); }
+                }
                 Button {
-                    text: root.details-expanded ? @tr("Hide details") : @tr("Technical details");
-                    clicked => { root.details-expanded = !root.details-expanded; }
+                    text: root.details-expanded ? @tr("Hide details") : root.structural-issue ? @tr("How to fix") : @tr("Technical details");
+                    clicked => {
+                        root.details-expanded = !root.details-expanded;
+                        if root.details-expanded && root.structural-issue && root.xml-example == "" { root.request-example(); }
+                    }
                 }
             }
             if root.details-expanded && root.technical-error != "": TextEdit {
-                text: root.technical-error;
+                text: root.xml-example == "" ? root.technical-error : root.example-guide + "\n\n" + root.xml-example + "\n" + root.technical-error;
                 read-only: true;
-                height: 66px;
+                height: root.structural-issue ? 230px : 66px;
                 wrap: word-wrap;
             }
             Text {

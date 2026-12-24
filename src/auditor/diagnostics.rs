@@ -24,6 +24,12 @@ fn section(name: &str) -> String {
 }
 
 pub(super) fn explain(path: &Path, raw: &str) -> Diagnostic {
+    if let Some((title, details)) = raw.strip_prefix("TSC|").and_then(|v| v.split_once('\n')) {
+        return Diagnostic {
+            title: title.into(),
+            explanation: details.lines().next().unwrap_or_default().into(),
+        };
+    }
     let pair = raw
         .strip_prefix("0x")
         .and_then(|v| v.split_once("  </"))

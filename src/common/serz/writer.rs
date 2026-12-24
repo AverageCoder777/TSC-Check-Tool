@@ -334,11 +334,10 @@ impl<W: Write> SerzWriter<W> {
 
         match node {
             SerzNode::Element {
-                name,
-                id,
-                version,
-                children,
+                name, id, children, ..
             } => {
+                let version =
+                    u32::try_from(children.len()).map_err(|_| "Too many SERZ children")?;
                 self.write_token(0x50, name, "", false)?;
                 self.writer
                     .write_all(&id.to_le_bytes())

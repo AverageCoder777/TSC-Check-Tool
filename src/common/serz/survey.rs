@@ -5,7 +5,9 @@ use std::io::Read;
 #[ignore = "Read-only survey. Set BLUEPRINT_PRODUCTS to product folders."]
 fn survey_blueprints() {
     let mut classes = BTreeMap::<String, BTreeMap<String, usize>>::new();
-    let mut grammar=Grammar::default();
+    let mut grammar = Grammar::default();
+    let validate_only = std::env::var_os("BLUEPRINT_VALIDATE_ONLY").is_some();
+    let mut diagnostics = BTreeMap::<String, usize>::new();
     let mut failures = 0;
     let mut conflicts = 0;
     let mut inspect = |b: &[u8], path: &std::path::Path, member: &str| {
@@ -24,9 +26,16 @@ fn survey_blueprints() {
             eprintln!("{reason} {path:?} {member}");
             return;
         }
+        if let Some(issue) = profile.issues.first() {
+            *diagnostics
+                .entry(format!("{} {}", issue.code, issue.path))
+                .or_default() += 1;
+        }
         let class = profile.class;
         if !class.is_empty() {
-            if let Ok(tree) = SerzReader::new(b).parse(){collect(&tree,&mut grammar);}
+            if !validate_only && let Ok(tree) = SerzReader::new(b).parse() {
+                collect(&tree, &mut grammar);
+            }
             fields.insert("#".into());
             let stats = classes.entry(class).or_default();
             for key in fields {
@@ -81,6 +90,16 @@ fn survey_blueprints() {
         "{} samples",
         classes.values().map(|f| f["#"]).sum::<usize>()
     );
+    if validate_only {
+        eprintln!(
+            "{} files with diagnostics",
+            diagnostics.values().sum::<usize>()
+        );
+        for (msg, n) in diagnostics {
+            eprintln!("{n} {msg}");
+        }
+        return;
+    }
     let mut lines = String::new();
     for (name, fields) in classes {
         lines.push_str(&name);
@@ -91,28 +110,41 @@ fn survey_blueprints() {
         lines.push('\n');
     }
     std::fs::write("target/blueprints.txt", lines).unwrap();
-    std::fs::write("target/grammar.json",serde_json::to_vec(&grammar).unwrap()).unwrap();
+    std::fs::write("target/grammar.json", serde_json::to_vec(&grammar).unwrap()).unwrap();
 }
 
 use super::SerzNode;
-type Grammar=BTreeMap<String,BTreeMap<VecKey,usize>>;
-type VecKey=String;
-fn collect(node:&SerzNode,g:&mut Grammar){
+type Grammar = BTreeMap<String, BTreeMap<String, usize>>;
+
+fn collect(node: &SerzNode, g: &mut Grammar) {
     use SerzNode::*;
-    if let Element{name,children,..}=node{
-        let mut seq=vec![];
-        for child in children{
-            let (n,t)=match child{
-                Element{name,..}=>{collect(child,g);(name,"node")},
-                Property{name,type_name,..} =>(name,type_name.as_str()),
-                Array{name,..}=>(name,"array"),
-                Reference{name,..}=>(name,"ref"),
-                _=>continue
+    if let Element { name, children, .. } = node {
+        let mut seq = vec![];
+        for child in children {
+            let (n, t) = match child {
+                Element { name, .. } => {
+                    collect(child, g);
+                    (name, "node")
+                }
+                Property {
+                    name, type_name, ..
+                } => (name, type_name.as_str()),
+                Array { name, .. } => (name, "array"),
+                Reference { name, .. } => (name, "ref"),
+                _ => continue,
             };
-            let value=format!("{}={}",n.replace("::","-"),t);
-            if seq.last()==Some(&value){seq.push(format!("{}=*",n.replace("::","-")));}
-            else if !seq.last().is_some_and(|x|x.ends_with("=*")&&x.split('=').next()==value.split('=').next()){seq.push(value);}
+            let value = format!("{}={}", n.replace("::", "-"), t);
+            if seq.last() == Some(&value) {
+                seq.push(format!("{}=*", n.replace("::", "-")));
+            } else if !seq.last().is_some_and(|x| {
+                x.ends_with("=*") && x.split('=').next() == value.split('=').next()
+            }) {
+                seq.push(value);
+            }
         }
-        *g.entry(name.replace("::","-")).or_default().entry(seq.join(" ")).or_default()+=1;
+        *g.entry(name.replace("::", "-"))
+            .or_default()
+            .entry(seq.join(" "))
+            .or_default() += 1;
     }
 }

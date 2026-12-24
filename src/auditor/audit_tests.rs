@@ -270,6 +270,7 @@ fn blueprint_profiles_survive_incremental_scan() {
         assert!(has(&rows, "wrong.bin", Unchecked));
         assert!(has(&rows, "bogey.bin", Unchecked));
         assert_eq!(filter_items(&rows, Some(Blueprint)).len(), 2);
-        assert_eq!(filter_items(&rows, None).len(), 2);
+        assert!(has(&rows,"extra.bin",StructureWarning));
+        assert_eq!(filter_items(&rows, None).len(), 3);
     }
 }

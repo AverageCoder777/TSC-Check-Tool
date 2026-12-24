@@ -117,3 +117,27 @@ fn replacement_is_scoped_to_one_absolute_reference() {
         .replace(">X<", ">Y<");
     assert_eq!(root, parse(&format!("{changed}{}", reference("P/X/a.xml"))));
 }
+
+#[test]
+fn report_stale_binary_child_count_and_recalculate_on_save() {
+    let wrong = r#"<Root xmlns:d="urn:d" d:serz_ver="7"><Part/></Root>"#;
+    let issues = structure::check_xml(wrong).unwrap();
+    assert_eq!(issues[0].code, "count");
+    assert!(issues[0].warning);
+    let mut bytes = compile_tracks_xml_to_bin(wrong).unwrap();
+    let mut reader = SerzReader::new(&bytes);
+    reader.read_root().unwrap();
+    let pos = reader.cursor.position() as usize + 4;
+    bytes[pos..pos + 4].copy_from_slice(&7u32.to_le_bytes());
+    let mut inspector = blueprint::Inspector::default();
+    SerzReader::new(&bytes)
+        .visit_fields(|evt| inspector.observe(&evt))
+        .unwrap();
+    let profile = inspector.finish(false);
+    assert_eq!(profile.issues[0].code, "count");
+    let rebuilt = compile_tracks_xml_to_bin(&tracks_bin_to_xml(&bytes).unwrap()).unwrap();
+    assert_eq!(
+        rebuilt,
+        compile_tracks_xml_to_bin("<Root><Part/></Root>").unwrap()
+    );
+}

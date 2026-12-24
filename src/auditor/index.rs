@@ -60,6 +60,7 @@ pub(super) struct Context<'a> {
 
 use std::io::{Read, Seek, Write};
 type Entries = HashMap<PathBuf, Entry>;
+const PROFILES: &str = "blueprints-v4.bin";
 fn save<W: Write + Seek>(w: W, entries: &Shard) -> std::io::Result<W> {
     let mut zip = zip::ZipWriter::new(w);
     zip.start_file(
@@ -76,7 +77,7 @@ fn save<W: Write + Seek>(w: W, entries: &Shard) -> std::io::Result<W> {
     // Keep v2 references readable. Old shards only need a fresh scan
     // of loose BINs and archives containing them.
     zip.start_file(
-        "blueprints-v1.bin",
+        PROFILES,
         zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .large_file(true),
@@ -124,7 +125,8 @@ fn restore(path: &Path) -> Option<Shard> {
         return None;
     }
     drop(reader);
-    if let Ok(file) = zip.by_name("blueprints-v1.bin") {
+    // Older profiles never checked the declared SERZ child counts.
+    if let Ok(file) = zip.by_name(PROFILES) {
         let mut reader = std::io::BufReader::new(file);
         let profiles: Vec<(PathBuf, usize, Box<crate::common::serz::blueprint::Profile>)> =
             bincode::serde::decode_from_std_read(
@@ -565,4 +567,42 @@ fn import_legacy_references() {
     drop(zip.finish().unwrap());
     let shard = legacy(&d.path().join("auditor-v2/test.zip")).unwrap();
     assert_eq!(shard.entries[Path::new("root.bin")].2[0].refs[0].1, "body");
+}
+
+#[test]
+fn profiles_without_count_validation_require_rescan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profiles.zip");
+    let mut shard = Shard::default();
+    for (file, body) in [
+        ("ok.bin", "<cSceneryBlueprint/>"),
+        (
+            "lamp.bin",
+            r#"<cSceneryBlueprint xmlns:d="urn:d"><ContainerComponent><cEntityContainerBlueprint><Children d:type="cDeltaString">nonempty</Children></cEntityContainerBlueprint></ContainerComponent></cSceneryBlueprint>"#,
+        ),
+    ] {
+        let source = parse(file.into(), body.as_bytes(), dir.path());
+        shard.entries.insert(file.into(), Entry(1, 1, vec![source]));
+    }
+    let mut bytes = save(std::io::Cursor::new(Vec::new()), &shard)
+        .unwrap()
+        .into_inner();
+    fs::write(&path, &bytes).unwrap();
+    let current = restore(&path).unwrap();
+    assert!(
+        current.entries[Path::new("lamp.bin")].2[0]
+            .profile
+            .is_some()
+    );
+    // Simulate the old member name in both ZIP headers (payload unchanged).
+    while let Some(pos) = bytes
+        .windows(PROFILES.len())
+        .position(|w| w == PROFILES.as_bytes())
+    {
+        bytes[pos..pos + PROFILES.len()].copy_from_slice(b"blueprints-v3.bin");
+    }
+    fs::write(&path, bytes).unwrap();
+    let old = restore(&path).unwrap();
+    assert!(old.entries[Path::new("ok.bin")].2[0].profile.is_none());
+    assert!(old.entries[Path::new("lamp.bin")].2[0].profile.is_none());
 }

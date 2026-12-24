@@ -8,9 +8,10 @@ use super::{SerzNode, SerzPreamble, SerzTokenKey};
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
 pub(crate) enum FieldEvent {
-    Field(String),
+    CountMismatch(u32, u32),
+    Field(String, String),
     Start(String),
-    Value(String, String),
+    Value(String, String, String),
     End,
 }
 
@@ -296,29 +297,32 @@ impl<'a> SerzReader<'a> {
     pub(crate) fn visit_fields(&mut self, mut emit: impl FnMut(FieldEvent)) -> Result<(), String> {
         use FieldEvent::*;
         let root = self.read_root()?;
-        let mut stack = vec![root.name.clone()];
-        self.advance(8)?;
+        self.advance(4)?;
+        let mut stack = vec![(root.name.clone(), self.read_u32()?, 0u32)];
         emit(Start(root.name));
         while !stack.is_empty() {
             let offset = self.cursor.position();
             if offset as usize == self.data_len {
                 return Err(format!(
                     "Missing SERZ end: </{}> at 0x{offset:X}",
-                    stack.last().unwrap()
+                    stack.last().unwrap().0
                 ));
             }
             let t = self.next_token()?;
+            if t.opcode != 0x70 {
+                stack.last_mut().unwrap().2 += 1;
+            }
             match t.opcode {
                 0x50 => {
                     if stack.len() >= 128 {
                         return Err("SERZ nesting limit exceeded".into());
                     }
-                    self.advance(8)?;
-                    stack.push(t.name.clone());
+                    self.advance(4)?;
+                    stack.push((t.name.clone(), self.read_u32()?, 0u32));
                     emit(Start(t.name));
                 }
                 0x70 => {
-                    let expected = stack.pop().unwrap();
+                    let (expected, declared, actual) = stack.pop().unwrap();
                     if expected != t.name {
                         if expected.contains("Blueprint") || t.name.contains("Blueprint") {
                             return Err(format!(
@@ -327,6 +331,9 @@ impl<'a> SerzReader<'a> {
                             ));
                         }
                         return Err(format!("0x{offset:X}  </{}> → </{expected}>", t.name));
+                    }
+                    if declared != actual {
+                        emit(CountMismatch(declared, actual));
                     }
                     emit(End);
                 }
@@ -340,28 +347,36 @@ impl<'a> SerzReader<'a> {
                         "sFloat64" | "sUInt64" | "sInt64" => 8,
                         _ => 0,
                     };
-                    if width == 0 {
-                        if array {
+                    if array {
+                        if width == 0 {
                             for _ in 0..count {
                                 self.read_serz_string()?;
                             }
                         } else {
-                            emit(Value(t.name, self.read_serz_string()?));
+                            self.advance(count * width)?;
                         }
-                    } else if !array && t.name.to_ascii_lowercase().contains("wang") {
-                        emit(Value(t.name, self.read_property_value(&t.type_name)?.0));
+                        emit(Field(t.name, "array".into()));
+                    } else if width == 0 {
+                        emit(Value(t.name, self.read_serz_string()?, t.type_name));
+                    } else if t.name.to_ascii_lowercase().contains("wang") {
+                        emit(Value(
+                            t.name,
+                            self.read_property_value(&t.type_name)?.0,
+                            t.type_name,
+                        ));
                     } else {
                         self.advance(count * width)?;
-                        if stack.len() <= 3 {
-                            emit(Field(t.name));
-                        }
+                        emit(Field(t.name, t.type_name));
                     }
                 }
                 0x42 => {
                     let len = self.read_u32()? as usize;
                     self.advance(len)?;
                 }
-                0x52 => self.advance(4)?,
+                0x52 => {
+                    self.advance(4)?;
+                    emit(Field(t.name, "ref".into()));
+                }
                 0x43 => self.advance(5)?,
                 0x4e => (),
                 other => return Err(format!("Unsupported opcode: 0x{other:02X}")),

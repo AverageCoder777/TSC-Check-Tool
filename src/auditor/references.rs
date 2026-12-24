@@ -24,15 +24,20 @@ pub(super) fn parse_profiled(
     profile: &mut Option<Box<crate::common::serz::blueprint::Profile>>,
 ) -> Result<Refs, String> {
     use FieldEvent::*;
+    let binary = bytes.starts_with(b"SERZ");
     let mut inspector = crate::common::serz::blueprint::Inspector::default();
     let mut stack: Vec<Frame> = vec![];
     let mut refs = vec![];
     let mut visit = |event| {
         if ext == "bin" {
-            inspector.observe(&event);
+            if binary {
+                inspector.observe(&event);
+            } else {
+                inspector.observe_class(&event);
+            }
         }
         match event {
-            Field(_) => (),
+            Field(_, _) | CountMismatch(..) => (),
             Start(name) => {
                 let tag = name.to_ascii_lowercase();
                 let blueprint =
@@ -44,7 +49,7 @@ pub(super) fn parse_profiled(
                     ..Default::default()
                 });
             }
-            Value(name, value) => {
+            Value(name, value, _) => {
                 let tag = name.to_ascii_lowercase();
                 let v = value.trim();
                 if let Some(fields) = stack.iter_mut().rev().find_map(|f| f.blueprint.as_mut()) {
@@ -131,13 +136,17 @@ pub(super) fn parse_profiled(
             }
         }
     };
-    if bytes.starts_with(b"SERZ") {
+    let mut issues = None;
+    if binary {
         SerzReader::new(bytes).visit_fields(&mut visit)?;
     } else {
         use xml::reader::XmlEvent::*;
         let xml = crate::assets::decode_xml_bytes(bytes);
         if xml.trim().is_empty() {
             return Err("Empty input".into());
+        }
+        if ext == "bin" {
+            issues = Some(crate::common::serz::structure::check_xml(&xml)?);
         }
         let mut elements: Vec<(String, String, bool)> = vec![];
         for event in xml::reader::EventReader::from_str(&xml) {
@@ -164,7 +173,7 @@ pub(super) fn parse_profiled(
                     if branch {
                         visit(End)
                     } else {
-                        visit(Value(name, value))
+                        visit(Value(name, value, String::new()))
                     }
                 }
                 _ => (),
@@ -172,7 +181,11 @@ pub(super) fn parse_profiled(
         }
     }
     if ext == "bin" {
-        *profile = Some(Box::new(inspector.finish(false)));
+        let mut result = inspector.finish(false);
+        if let Some(issues) = issues {
+            result.issues = issues;
+        }
+        *profile = Some(Box::new(result));
     }
     Ok(refs)
 }

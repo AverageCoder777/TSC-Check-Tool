@@ -1,8 +1,10 @@
 //! Binary SERZ format reader, writer, XML bridge, and AST transforms.
 
 pub(crate) mod blueprint;
+pub(crate) mod guidance;
 mod ops;
 mod reader;
+pub(crate) mod structure;
 pub(crate) mod repair;
 mod writer;
 mod xml_io;

@@ -401,6 +401,7 @@ impl AuditorController {
                         w.set_count_possible(counts.possible);
                         w.set_count_unchecked(counts.unchecked);
                         w.set_count_blueprints(counts.blueprints);
+                        w.set_count_warnings(counts.warnings);
                         w.set_is_scanning(false);
                         w.set_is_scan_completed(true);
                     }
@@ -483,11 +484,22 @@ impl AuditorController {
             w.set_editor_status("".into());
             w.set_links_expanded(false);
             w.set_selected_path(path.to_string_lossy().as_ref().into());
+            w.set_structural_issue(item.reason.starts_with("TSC|"));
+            w.set_xml_example("".into());
+            w.set_example_guide("".into());
             w.set_details_expanded(false);
-            if item.kind == AssetResourceKind::Unchecked {
+            if matches!(
+                item.kind,
+                AssetResourceKind::Unchecked | AssetResourceKind::StructureWarning
+            ) {
                 let info = super::diagnostics::explain(path, &item.reason);
                 w.set_selected_reason(info.explanation.into());
-                w.set_technical_error(item.reason.as_str().into());
+                w.set_technical_error(
+                    item.reason
+                        .strip_prefix("TSC|")
+                        .unwrap_or(&item.reason)
+                        .into(),
+                );
             } else {
                 w.set_selected_reason("".into());
                 w.set_technical_error("".into());
@@ -578,6 +590,37 @@ impl AuditorController {
     }
 
     fn bind_file_actions(&self) {
+        let handle = self.weak.clone();
+        self.window.on_request_example(move ||{
+            let Some(w)=handle.upgrade() else{return};
+            if !w.get_can_edit() || !w.get_technical_error().contains("/iBlueprintLibrary-cAbsoluteBlueprintID/BlueprintID") {return;}
+            let path=w.get_selected_path().to_string();
+            let handle=handle.clone();
+            std::thread::spawn(move ||{
+                let Ok(bytes)=std::fs::read(&path) else{return};
+                let Some(hint)=crate::common::serz::guidance::child_suggestion(&bytes) else{return};
+                let _=slint::invoke_from_event_loop(move ||{
+                    if let Some(w)=handle.upgrade() && w.get_selected_path().as_str()==path && w.get_structural_issue(){
+                        w.set_example_guide(crate::gettext!("Find ChildName “{}”. Replace only the outer <BlueprintID> block between </ChildName> and <Matrix>. The example uses the nested path and removes the misplaced texture wrappers. Keep the render component, matrix and child ID unchanged. Verify the target before saving.",hint.child).into());
+                        w.set_xml_example(hint.xml.into());
+                    }
+                });
+            });
+        });
+        let handle = self.weak.clone();
+        self.window.on_copy_example(move || {
+            let Some(w) = handle.upgrade() else { return };
+            let text = w.get_xml_example();
+            if text.is_empty() {
+                return;
+            }
+            let msg =
+                match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.to_string())) {
+                    Ok(()) => crate::gettext!("XML example copied"),
+                    Err(e) => e.to_string(),
+                };
+            w.set_editor_status(msg.into());
+        });
         let handle = self.weak.clone();
         self.window.on_copy_source(move || {
             let Some(w) = handle.upgrade() else { return };
@@ -699,6 +742,7 @@ struct CategoryCounts {
     possible: i32,
     unchecked: i32,
     blueprints: i32,
+    warnings: i32,
 }
 
 impl CategoryCounts {
@@ -715,6 +759,7 @@ impl CategoryCounts {
                 AssetResourceKind::Dynamic => counts.dynamic += 1,
                 AssetResourceKind::Possible => counts.possible += 1,
                 AssetResourceKind::Unchecked => counts.unchecked += 1,
+                AssetResourceKind::StructureWarning => counts.warnings += 1,
                 AssetResourceKind::Blueprint => {
                     counts.blueprints += 1;
                     counts.all -= 1;
@@ -741,6 +786,9 @@ fn clear_selection(w: &FolderAuditorWindow) {
         slint::VecModel::<crate::RefLinkItem>::default(),
     ));
     w.set_selected_path("".into());
+    w.set_structural_issue(false);
+    w.set_xml_example("".into());
+    w.set_example_guide("".into());
     w.set_details_expanded(false);
     w.set_technical_error("".into());
     w.set_selected_reason("".into());
@@ -810,6 +858,7 @@ fn split_source_display(display: &str) -> (String, String) {
 fn filter_to_kind(filter: crate::AuditorFilter) -> Option<AssetResourceKind> {
     match filter {
         crate::AuditorFilter::All => None,
+        crate::AuditorFilter::Warnings => Some(AssetResourceKind::StructureWarning),
         crate::AuditorFilter::Blueprints => Some(AssetResourceKind::Blueprint),
         crate::AuditorFilter::Geometry => Some(AssetResourceKind::Geometry),
         crate::AuditorFilter::Texture => Some(AssetResourceKind::Texture),
@@ -841,7 +890,10 @@ fn map_broken_resources_to_ui(
             id: idx as i32,
             is_issue: r.kind.missing() || r.kind == AssetResourceKind::Unchecked,
             kind_str: crate::gettext!(r.kind.label()).into(),
-            expected_path: if r.kind == AssetResourceKind::Unchecked {
+            expected_path: if matches!(
+                r.kind,
+                AssetResourceKind::Unchecked | AssetResourceKind::StructureWarning
+            ) {
                 super::diagnostics::explain(&r.parent_file, &r.reason)
                     .title
                     .into()

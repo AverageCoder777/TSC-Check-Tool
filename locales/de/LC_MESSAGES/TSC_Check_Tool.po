@@ -1840,3 +1840,105 @@ msgstr "Objekttyp konnte nicht bestätigt werden ({})."
 
 msgid "Unknown BIN object type."
 msgstr "Unbekannter BIN-Objekttyp."
+
+msgctxt "FolderAuditorWindow"
+msgid "Structure warnings"
+msgstr "Strukturwarnungen"
+
+msgid "Structure warning"
+msgstr "Strukturwarnung"
+
+msgid "Misplaced element"
+msgstr "Falsche Verschachtelung"
+
+msgid "Duplicate element"
+msgstr "Doppeltes Element"
+
+msgid "Missing required element"
+msgstr "Erforderliches Element fehlt"
+
+msgid "Unexpected element order"
+msgstr "Unerwartete Reihenfolge"
+
+msgid "Unexpected d:type"
+msgstr "Unerwarteter d:type"
+
+msgid "Invalid property value"
+msgstr "Ungültiger Eigenschaftswert"
+
+msgid "Unrecognized element"
+msgstr "Unbekanntes Element"
+
+msgid "line {}"
+msgstr "Zeile {}"
+
+msgid "Expected {}"
+msgstr "Erwartet wird {}"
+
+msgid "XML validation failed"
+msgstr "XML-Prüfung fehlgeschlagen"
+
+msgid "XML validation failed:\n{0}\n\nOpen the editor again to fix the error?\n(If you click 'No', the file will remain saved as XML next to the original, and the binary will not be affected)"
+msgstr "Die XML-Prüfung ist fehlgeschlagen.\n{0}\n\nDatei zur Korrektur erneut öffnen?\nBei „Nein“ bleibt die XML-Datei neben dem unveränderten Original erhalten."
+
+msgid "Inside iBlueprintLibrary-cAbsoluteBlueprintID, put the path in a separate <BlueprintID d:type=\"cDeltaString\">…</BlueprintID> immediately after </BlueprintSetID>. Only Provider and Product belong inside iBlueprintLibrary-cBlueprintSetID. Check both for stray line breaks (&#13;). Verify the path against the original asset."
+msgstr "In iBlueprintLibrary-cAbsoluteBlueprintID den Pfad direkt nach </BlueprintSetID> als <BlueprintID d:type=\"cDeltaString\">…</BlueprintID> angeben. In iBlueprintLibrary-cBlueprintSetID gehören nur Provider und Product. Auf Zeilenumbrüche (&#13;) prüfen und den Pfad mit dem Original abgleichen."
+
+msgid "Find the parent of the missing element in the path above. Compare it with an intact object of the same class. Restore the missing element and its value from the original. Do not invent IDs or paths."
+msgstr "Über den Pfad das übergeordnete Element suchen. Mit einem intakten Objekt derselben Klasse vergleichen und den fehlenden Eintrag aus dem Original übernehmen. Keine IDs oder Pfade erraten."
+
+msgid "Compare both occurrences, including IDs and nested data. Keep the one confirmed by the original. If the contents differ, do not delete either blindly."
+msgstr "Beide Vorkommen mit IDs und Inhalten mit dem Original vergleichen. Bei Unterschieden nicht ungeprüft löschen."
+
+msgid "Check where the parent section closes. Compare the full path with the expected location. If the element is misplaced, move the entire block including its closing tag and verify both parents."
+msgstr "Das Ende des übergeordneten Abschnitts prüfen und die Pfade vergleichen. Bei bestätigtem Fehler den gesamten Block einschließlich Endtag verschieben und beide Eltern prüfen."
+
+msgid "Compare the order of sibling elements with an intact file of this version. Some versions use a different order. Leave working variants alone."
+msgstr "Die Reihenfolge mit einer intakten Datei derselben Version vergleichen. Funktionierende Varianten unverändert lassen."
+
+msgid "Check d:type and the value together. A node is a container with child tags, without a scalar d:type. Compare with the same field in a working object before editing."
+msgstr "d:type und Wert mit demselben Feld eines intakten Objekts vergleichen. node bezeichnet einen Container ohne skalares d:type. Nicht node als Attribut eintragen."
+
+msgid "Keep the declared type. Check the numeric range, decimal point and extra characters. For bool use 0, 1, true or false."
+msgstr "Typ beibehalten. Zahlenbereich, Dezimalpunkt und zusätzliche Zeichen prüfen. Für bool sind 0, 1, true und false zulässig."
+
+msgid "Check the spelling and parent tag against the same add-on. An unfamiliar element may be a valid extension. Do not remove it solely because it is absent from the template."
+msgstr "Schreibweise und übergeordnetes Element im selben Add-on prüfen. Unbekannte Erweiterungen nicht allein wegen der Vorlage entfernen."
+
+msgid "After changing the number of direct children, update d:serz_ver on the affected containers. Save the XML, close its tab and run the audit again."
+msgstr "Bei geänderter Anzahl direkter Kinder d:serz_ver der betroffenen Container anpassen. XML speichern, Tab schließen und die Prüfung wiederholen."
+
+msgid "Find ChildName “{}”. Replace only the outer <BlueprintID> block between </ChildName> and <Matrix>. The example uses the nested path and removes the misplaced texture wrappers. Keep the render component, matrix and child ID unchanged. Verify the target before saving."
+msgstr "ChildName „{}“ suchen. Nur den äußeren Block <BlueprintID> zwischen </ChildName> und <Matrix> ersetzen. Das Beispiel übernimmt den verschachtelten Pfad ohne die Texturblöcke. RenderComponent, Matrix und ID unverändert lassen. Ziel vor dem Speichern prüfen."
+
+msgctxt "FolderAuditorWindow"
+msgid "How to fix"
+msgstr "Korrekturhilfe"
+
+msgctxt "FolderAuditorWindow"
+msgid "Copy XML example"
+msgstr "XML-Beispiel kopieren"
+
+msgid "XML example copied"
+msgstr "XML-Beispiel kopiert"
+
+msgid "Save the XML, close its tab and run the audit again. SERZ counts are recalculated automatically."
+msgstr "XML speichern, Tab schließen und die Prüfung wiederholen. SERZ-Zähler werden automatisch neu berechnet."
+
+msgid "Missing d:elementType in <{}>"
+msgstr "In <{}> fehlt d:elementType"
+
+msgid "Text outside a typed property. Check d:type or d:elementType."
+msgstr "Text ohne Typangabe. d:type oder d:elementType prüfen."
+
+msgid "Incorrect d:serz_ver"
+msgstr "Falsche Anzahl in d:serz_ver"
+
+msgid "Check the direct children for missing or duplicate tags. Recompiling the edited XML recalculates the count."
+msgstr "Direkte Kindelemente auf fehlende oder doppelte Tags prüfen. Beim Kompilieren der bearbeiteten XML-Datei wird die Anzahl neu berechnet."
+
+msgid "Duplicate d:id {}. Check copied elements and their references."
+msgstr "Doppelte d:id {}. Kopierte Elemente und Verweise prüfen."
+
+msgid "No target for ref {}. Restore the element or correct the reference."
+msgstr "Kein Ziel für ref {}. Element wiederherstellen oder Verweis korrigieren."

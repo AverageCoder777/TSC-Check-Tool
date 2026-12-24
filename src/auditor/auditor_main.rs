@@ -31,6 +31,7 @@ pub enum AssetResourceKind {
     Unchecked,
     Missing,
     Blueprint,
+    StructureWarning,
 }
 
 impl AssetResourceKind {
@@ -59,6 +60,7 @@ impl AssetResourceKind {
             Self::External => "External",
             Self::Unchecked => "Error",
             Self::Blueprint => "Blueprint type",
+            Self::StructureWarning => "Structure warning",
             Self::Missing => "Missing",
             Self::Unused => "Unused",
         }
@@ -1118,10 +1120,35 @@ fn audit(
                 let e = ext(&p);
                 let script = matches!(e.as_str(), "lua" | "out" | "outz");
                 if let Some(profile) = source.profile {
-                    if let Some(conflict) = profile.conflict {
+                    if !profile.issues.is_empty()
+                        && (local || profile.issues.iter().any(|i| !i.warning))
+                    {
+                        let mut issues = profile.issues;
+                        issues.sort_by_key(|i| i.warning);
+                        let kind = if issues[0].warning && profile.conflict.is_none() {
+                            StructureWarning
+                        } else {
+                            Unchecked
+                        };
+                        let mut detail = issues
+                            .iter()
+                            .map(|issue| issue.guidance())
+                            .collect::<Vec<_>>();
+                        if let Some(conflict) = &profile.conflict {
+                            detail.push(conflict.clone());
+                        }
+                        detail.push(crate::gettext!("Save the XML, close its tab and run the audit again. SERZ counts are recalculated automatically."));
+                        errors.push(status(
+                            &p,
+                            kind,
+                            vec![],
+                            &format!("TSC|{}\n{}", issues[0].title(), detail.join("\n\n")),
+                        ));
+                    } else if let Some(conflict) = &profile.conflict {
                         // References were decoded successfully. Keep the graph usable.
-                        errors.push(status(&p, Unchecked, vec![], &conflict));
-                    } else if local && !profile.class.is_empty() {
+                        errors.push(status(&p, Unchecked, vec![], conflict));
+                    }
+                    if profile.conflict.is_none() && local && !profile.class.is_empty() {
                         blueprints.push(status(&p, Blueprint, vec![], &profile.class));
                     }
                 }

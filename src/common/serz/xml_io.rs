@@ -8,7 +8,7 @@ use super::{SerzNode, SerzPreamble, SerzReader, SerzWriter};
 
 impl SerzNode {
     pub fn from_xml_str(xml: &str) -> Result<(Self, Option<SerzPreamble>), String> {
-        let root = parse_xml_root(xml, false)?;
+        let root = parse_xml_root(xml)?;
         Ok((root, None))
     }
 }
@@ -90,7 +90,7 @@ pub fn compile_tracks_xml_to_bin(xml: &str) -> Result<Vec<u8>, String> {
         }
     }
 
-    let root = parse_xml_root(xml, true)?;
+    let root = parse_xml_root(xml)?;
     let mut buffer = Vec::with_capacity(512 * 1024);
     let mut writer = SerzWriter::new(&mut buffer);
     writer.force_colon_sep = use_colon_sep;
@@ -98,7 +98,7 @@ pub fn compile_tracks_xml_to_bin(xml: &str) -> Result<Vec<u8>, String> {
     Ok(buffer)
 }
 
-fn parse_xml_root(xml: &str, tracks_mode: bool) -> Result<SerzNode, String> {
+fn parse_xml_root(xml: &str) -> Result<SerzNode, String> {
     let parser = EventReader::new(xml.as_bytes());
     let mut iter = parser.into_iter();
     loop {
@@ -108,7 +108,7 @@ fn parse_xml_root(xml: &str, tracks_mode: bool) -> Result<SerzNode, String> {
             Some(Ok(XmlEvent::StartElement {
                 name, attributes, ..
             })) => {
-                let root = parse_element(&mut iter, name.local_name, attributes, tracks_mode)?;
+                let root = parse_element(&mut iter, name.local_name, attributes)?;
                 for event in iter {
                     event.map_err(|e| e.to_string())?;
                 }
@@ -119,7 +119,7 @@ fn parse_xml_root(xml: &str, tracks_mode: bool) -> Result<SerzNode, String> {
     }
 }
 
-fn parse_next<I>(iter: &mut I, tracks_mode: bool) -> Result<Option<SerzNode>, String>
+fn parse_next<I>(iter: &mut I) -> Result<Option<SerzNode>, String>
 where
     I: Iterator<Item = Result<XmlEvent, xml::reader::Error>>,
 {
@@ -130,9 +130,16 @@ where
             Some(Ok(XmlEvent::StartElement {
                 name, attributes, ..
             })) => {
-                return parse_element(iter, name.local_name, attributes, tracks_mode).map(Some);
+                return parse_element(iter, name.local_name, attributes).map(Some);
             }
             Some(Ok(XmlEvent::EndElement { .. })) => return Ok(None),
+            Some(Ok(XmlEvent::Characters(text) | XmlEvent::CData(text)))
+                if !text.trim().is_empty() =>
+            {
+                return Err(crate::gettext!(
+                    "Text outside a typed property. Check d:type or d:elementType."
+                ));
+            }
             Some(Ok(_)) => continue,
         }
     }
@@ -188,19 +195,16 @@ fn parse_element<I>(
     iter: &mut I,
     raw_name: String,
     attrs: Vec<OwnedAttribute>,
-    tracks_mode: bool,
 ) -> Result<SerzNode, String>
 where
     I: Iterator<Item = Result<XmlEvent, xml::reader::Error>>,
 {
     let name = raw_name;
     let mut id = 0u32;
-    let mut version = None;
     let mut type_name: Option<String> = None;
     let mut alt_encoding: Option<String> = None;
-    let mut num_elements: Option<usize> = None;
+    let mut array = false;
     let mut element_type: Option<String> = None;
-    let mut blob_size: Option<usize> = None;
 
     for attr in attrs {
         match attr.name.local_name.as_str() {
@@ -208,70 +212,39 @@ where
                 id = parse_id(&attr.value)
                     .map_err(|_| crate::gettext!("Invalid d:id in <{}>: {}", name, attr.value))?;
             }
-            "serz_ver" if tracks_mode => {
-                version = Some(attr.value.parse().map_err(|_| {
-                    crate::gettext!("Invalid d:serz_ver in <{}>: {}", name, attr.value)
-                })?);
-            }
+            // Counts and precision hints are derived on serialization.
+            // Never reuse them as a size or allocation bound.
             "type" => type_name = Some(attr.value),
             "alt_encoding" => alt_encoding = Some(attr.value),
-            "numElements" => {
-                num_elements = Some(attr.value.parse().map_err(|_| {
-                    crate::gettext!("Invalid d:numElements in <{}>: {}", name, attr.value)
-                })?);
-            }
+            "numElements" => array = true,
             "elementType" => element_type = Some(attr.value),
-            "size" => {
-                blob_size = Some(
-                    attr.value
-                        .parse()
-                        .map_err(|_| crate::gettext!("Invalid SERZ blob size: {}", attr.value))?,
-                );
-            }
             _ => {}
         }
     }
 
     if name == "blob" {
-        let text = read_element_text(iter)?;
-        let data = {
-            let decoded = decode_hex_strict(&text)?;
-            if let Some(size) = blob_size
-                && decoded.len() != size
-            {
-                return Err(format!(
-                    "SERZ blob size is {size}, but XML contains {} bytes",
-                    decoded.len()
-                ));
-            }
-            decoded
-        };
-        return Ok(SerzNode::Blob { data });
+        return Ok(SerzNode::Blob {
+            data: decode_hex_strict(&read_element_text(iter)?)?,
+        });
     }
-
     if name == "nil" {
-        for event in iter.by_ref() {
-            if let XmlEvent::EndElement { .. } = event.map_err(|e| e.to_string())? {
-                break;
-            }
+        if !read_element_text(iter)?.trim().is_empty() {
+            return Err("Unexpected value in d:nil".into());
         }
         return Ok(SerzNode::Nil);
     }
-
-    if let Some(expected_len) = num_elements {
-        let text = read_element_text(iter)?;
-        let values: Vec<String> = text.split_whitespace().map(str::to_string).collect();
-        if values.len() != expected_len {
-            return Err(crate::gettext!(
-                "Array <{}> declares d:numElements=\"{}\", but contains {} values",
-                name,
-                expected_len,
-                values.len()
-            ));
+    if array || element_type.is_some() {
+        if type_name.is_some() {
+            return Err(format!("<{name}>: d:type + d:elementType"));
         }
+        let type_name = element_type
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| crate::gettext!("Missing d:elementType in <{}>", name))?;
+        let text = read_element_text(iter)?;
+        let values = text.split_whitespace().map(str::to_owned).collect();
         return Ok(SerzNode::Array {
             name,
-            type_name: element_type.unwrap_or_default(),
+            type_name,
             values,
         });
     }
@@ -297,13 +270,13 @@ where
     }
 
     let mut children = Vec::new();
-    while let Some(child) = parse_next(iter, tracks_mode)? {
+    while let Some(child) = parse_next(iter)? {
         children.push(child);
     }
     Ok(SerzNode::Element {
         name,
         id,
-        version: version.unwrap_or(children.len() as u32),
+        version: u32::try_from(children.len()).map_err(|_| "Too many SERZ children")?,
         children,
     })
 }
