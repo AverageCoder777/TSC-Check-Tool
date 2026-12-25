@@ -238,6 +238,36 @@ fn streaming_skips_mesh_payload_without_losing_strings() {
 }
 
 #[test]
+fn editor_warnings_survive_incremental_scan() {
+    let dir = tempdir().unwrap();
+    let product = dir.path().join("Assets/Prov/Pack");
+    fs::create_dir_all(&product).unwrap();
+    let render = r#"<RenderComponent><cSceneryRenderBlueprint><GeometryID d:type="cDeltaString">model</GeometryID></cSceneryRenderBlueprint></RenderComponent>"#;
+    let xml = format!(
+        r#"<cBlueprintLoader xmlns:d="http://www.kuju.com/TnT/2003/Delta"><Blueprint><cSceneryBlueprint>{render}{render}</cSceneryBlueprint></Blueprint></cBlueprintLoader>"#
+    );
+    fs::write(
+        product.join("repeat.bin"),
+        crate::common::serz::compile_tracks_xml_to_bin(&xml).unwrap(),
+    )
+    .unwrap();
+    fs::write(product.join("ref.bin"), r#"<cWeatherPatternExtensionBlueprint xmlns:d="http://www.kuju.com/TnT/2003/Delta"><Weather><cWeatherTypeEntry><CloudDescription d:type="ref">4294967296</CloudDescription></cWeatherTypeEntry></Weather></cWeatherPatternExtensionBlueprint>"#).unwrap();
+    fs::write(
+        product.join("mixed.bin"),
+        xml.replace("</cSceneryBlueprint>", "<Children/></cSceneryBlueprint>"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let rows = scan(&product, true);
+        for name in ["repeat.bin", "ref.bin"] {
+            assert!(has(&rows, name, StructureWarning), "{name}");
+            assert!(!has(&rows, name, Unchecked));
+        }
+        assert!(has(&rows, "mixed.bin", Unchecked));
+    }
+}
+
+#[test]
 fn blueprint_profiles_survive_incremental_scan() {
     let dir = tempdir().unwrap();
     let product = dir.path().join("Assets/Prov/Pack");
@@ -270,7 +300,7 @@ fn blueprint_profiles_survive_incremental_scan() {
         assert!(has(&rows, "wrong.bin", Unchecked));
         assert!(has(&rows, "bogey.bin", Unchecked));
         assert_eq!(filter_items(&rows, Some(Blueprint)).len(), 2);
-        assert!(has(&rows,"extra.bin",StructureWarning));
+        assert!(has(&rows, "extra.bin", StructureWarning));
         assert_eq!(filter_items(&rows, None).len(), 3);
     }
 }

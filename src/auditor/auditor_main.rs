@@ -1124,7 +1124,7 @@ fn audit(
                         && (local || profile.issues.iter().any(|i| !i.warning))
                     {
                         let mut issues = profile.issues;
-                        issues.sort_by_key(|i| i.warning);
+                        issues.sort_by_key(|i| (i.warning, i.code != "empty_component"));
                         let kind = if issues[0].warning && profile.conflict.is_none() {
                             StructureWarning
                         } else {

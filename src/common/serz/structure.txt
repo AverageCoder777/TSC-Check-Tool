@@ -138,7 +138,7 @@ EngineSimulation-cSteamCylinderBlueprint seq CylinderCocksPowerEfficiency=sFloat
 EngineSimulation-cSteamFireboxBlueprint seq ConditionChangeVsTemp=node? BurnRateVsSteamUsageRate=node? MinTemp=sFloat32? MaxTemp=sFloat32? MaxFuelMass=sFloat32? IdealFuelMass=sFloat32? IdleFuelMass=sFloat32? GrateLimit=sFloat32? BasicCoalUsageRate=sFloat32? ManuallyStoked=cDeltaString? MinStokingRate=sFloat32? MaxStokingRate=sFloat32? MinStokingRateSteamUsage=sFloat32? MaxStokingRateSteamUsage=sFloat32? MinOperatingPressureForStoker=sFloat32? SmokePerPoundOfFuel=sFloat32? MaxSmokeRate=sFloat32? TestForBlowback=cDeltaString?
 EngineSimulation-cSteamGeneratorBlueprint seq Present=cDeltaString? MinWorkingPressure=sFloat32? SteamUsageRate=sFloat32?
 EngineSimulation-cSteamHeatingBlueprint seq Present=cDeltaString? MaxPressure=sFloat32? MaxSupplyRate=sFloat32? FuelBurnRate=sFloat32?
-EngineSimulation-cSteamInjectorBlueprint seq Type=cDeltaString? MinBoilerPressure=sFloat32? MinInjectorProportion=sFloat32? MaxInjectorProportion=sFloat32? Size=sUInt32? FeedRateMulitplier=sFloat32? PrimingFailureLevel=sFloat32? SteamUsageMultiplier=sFloat32?
+EngineSimulation-cSteamInjectorBlueprint seq Type=cDeltaString? MinBoilerPressure=sFloat32? MinInjectorProportion=sFloat32? MaxInjectorProportion=sFloat32? Size=sUInt32? FeedRateMulitplier=sFloat32? FeedRateMultiplier=sFloat32? PrimingFailureLevel=sFloat32? SteamUsageMultiplier=sFloat32?
 EngineSimulation-cSteamRegulatorBlueprint seq Type=cDeltaString? SecondValveStartPos=sFloat32? PilotValveFullOpening=sFloat32? MainValveInitialOpening=sFloat32?
 EngineSimulation-cSteamSafetyValve seq PressureForOpen=sFloat32? PressureForClose=sFloat32? SteamUsage=sFloat32?
 EngineSimulation-cSteamSubSystemBlueprint seq Name=cDeltaString? LocoBrakeAssembly=node? TrainBrakeAssembly=node? MaxPower=sFloat32? MaxForce=sFloat32? Has3rdRailPowerSupply=cDeltaString? Requires4thRail=cDeltaString? MaxSpeed=sFloat32? StartupTime=sFloat32? ShutdownTime=sFloat32? Injector=node? TenderRequired=cDeltaString? TractiveEffortVsCutoff=node? TractiveEffortLinearVsSpeed=node? CutoffSteamUsageScaler=sFloat32? SpeedSteamUsageScaler=sFloat32? TotalSteamUsageScaler=sFloat32? BasicSteamUsage=sFloat32? Firebox=node? Boiler=node? Cylinders=node? Blower=node? Regulator=node? Generator=node? CompressorEjector=node? SteamHeating=node?
@@ -179,7 +179,7 @@ IBelongTo seq iBlueprintLibrary-cBlueprintSetID=node?
 InfoMoon seq sSkyBodyInfo=node?
 InfoSun seq sSkyBodyInfo=node?
 Injector seq EngineSimulation-cSteamInjectorBlueprint=node*
-InterfaceElements list cControlContainerBlueprint-cExteriorAnimation=node* cControlContainerBlueprint-cHudElement=node? cControlContainerBlueprint-cInteriorDuoSwitch=node? cControlContainerBlueprint-cInteriorGeometryInput=node* cControlContainerBlueprint-cInteriorGeometryInputOutput=node? cControlContainerBlueprint-cInteriorGeometryOutput=node* cControlContainerBlueprint-cInteriorGeometrySlaveOutput=node* cControlContainerBlueprint-cInteriorIrregularNotchedLever=node* cControlContainerBlueprint-cInteriorLever=node* cControlContainerBlueprint-cInteriorMultiRefLever=node? cControlContainerBlueprint-cInteriorNotchedLever=node* cControlContainerBlueprint-cInteriorPushButton=node* cControlContainerBlueprint-cInteriorVisibilityObject=node*
+InterfaceElements list cControlContainerBlueprint-cExteriorAnimation=node* cControlContainerBlueprint-cHudElement=node* cControlContainerBlueprint-cInteriorDuoSwitch=node* cControlContainerBlueprint-cInteriorGeometryInput=node* cControlContainerBlueprint-cInteriorGeometryInputOutput=node* cControlContainerBlueprint-cInteriorGeometryOutput=node* cControlContainerBlueprint-cInteriorGeometrySlaveOutput=node* cControlContainerBlueprint-cInteriorIrregularNotchedLever=node* cControlContainerBlueprint-cInteriorLever=node* cControlContainerBlueprint-cInteriorMultiRefLever=node* cControlContainerBlueprint-cInteriorNotchedLever=node* cControlContainerBlueprint-cInteriorPushButton=node* cControlContainerBlueprint-cInteriorVisibilityObject=node*
 InterioCargoServmera seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
 InterioLogServmera seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
 InteriorCamera seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
@@ -213,7 +213,7 @@ MapItem seq iInputMapper-cInputMapEntry=node?
 MarkerComponent seq cMarkerBoardComponentBlueprint=node?
 MaterialBlueprint seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
 Matrix seq cHcRMatrix4x4=node?
-MetaData list cMetadataBlueprint-cBlueprintGroupMetaDataEntry=node* cMetadataBlueprint-cRouteMetaDataEntry=node?
+MetaData list cMetadataBlueprint-cBlueprintGroupMetaDataEntry=node* cMetadataBlueprint-cRouteMetaDataEntry=node*
 MiddleBlueprintID seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
 MiddleGeometryBPID seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
 MidnightTOD seq cTODColour=node?
@@ -255,7 +255,7 @@ PosOriComponent seq cPosOriBlueprint=node?
 PosOriComponentBP seq cPosOriBlueprint=node?
 Position one cHcRMatrix4x4=node? cRVector2=node?
 Posori seq cPosOriBlueprint=node?
-PowerUnit seq EngineSimulation-cDieselElectricPowerUnitBlueprint=node* EngineSimulation-cDieselGearedPowerUnitBlueprint=node*
+PowerUnit list EngineSimulation-cDieselElectricPowerUnitBlueprint=node* EngineSimulation-cDieselGearedPowerUnitBlueprint=node*
 PrecipitationDescription seq cPrecipitationDescription=node? cPrecipitationDescriptionEntry=node*
 PrecipitationHail seq cPrecipitationDescription=node?
 PrecipitationRain seq cPrecipitationDescription=node?
@@ -336,7 +336,7 @@ SunLightColour seq cHcColour=node?
 TerrainBlueprint seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
 TexText seq cSceneryRenderBlueprint-sTexText=node?
 TextOffset seq cRVector2=node?
-TextureEntry seq cNamedTextureSetBlueprint-sTextureEntry=node* cReskinBlueprint-sTextureEntry=node*
+TextureEntry list cNamedTextureSetBlueprint-sTextureEntry=node* cReskinBlueprint-sTextureEntry=node*
 TexturedBlockComponent seq cTexturedBlockComponentBlueprint=node?
 ThirdRailBlueprint seq iBlueprintLibrary-cAbsoluteBlueprintID=node?
 ThumbnailTexture seq cMetadataBlueprint-cMetaDataThumbnailTexture=node?
@@ -347,7 +347,7 @@ TimelineEntry seq cCabCameraPosition=node*
 TopRightUV seq cRVector2=node?
 TopRightViewSpaceOffset seq cRVector2=node?
 TrackDescriptor seq cTrackDescriptor=node?
-TrackGantries seq cTrackGantrySetBlueprint-cTrackGantryBlueprint=node* cTrackGantrySetBlueprint2-cTrackGantryBlueprint2=node*
+TrackGantries list cTrackGantrySetBlueprint-cTrackGantryBlueprint=node* cTrackGantrySetBlueprint2-cTrackGantryBlueprint2=node*
 TrackSpeedLimitColours seq iTrackRulesBlueprint-sTrackSpeedLimitColours=node*
 TrackSpeedLimitTexture seq cNetworkPropertyResourceManagerBlueprint-sTrackSpeedLimitTexture=node*
 TrackTypes seq iBlueprintLibrary-cAbsoluteBlueprintID=node*
@@ -366,7 +366,9 @@ TunnelComponent seq cTunnelComponentBlueprint=node?
 UVBottomRight seq cRVector2=node?
 UVTopLeft seq cRVector2=node?
 UnevennessColourHundredPrecent seq cHcColour=node?
+UnevennessColourHundredPercent seq cHcColour=node?
 UnevennessColourZeroPrecent seq cHcColour=node?
+UnevennessColourZeroPercent seq cHcColour=node?
 UpdateComponent one cAnalogClockUpdateBlueprint=node? cCabCameraUpdateBlueprint=node? cCinematicCameraUpdateBlueprint=node? cCouplingCameraUpdateBlueprint=node? cDerailmentCameraUpdateBlueprint=node? cDigitalClockUpdateBlueprint=node? cEditCameraUpdateBlueprint=node? cExternalCameraUpdateBlueprint=node? cHeadOutCameraUpdateBlueprint=node? cShapeViewerCameraUpdateBlueprint=node? cTrackSideCameraUpdateBlueprint=node? cYardCameraUpdateBlueprint=node?
 UplightColour seq cHcColour=node?
 UpperSkyColour seq cHcColour=node?
@@ -438,7 +440,6 @@ cAssetBlockBlueprint/AssetBlockComponent seq cAssetBlockComponentBlueprint=node!
 cAssetBlockBlueprint/PosOriComponent seq cPosOriBlueprint=node!
 cAssetBlockComponentBlueprint seq Width=sFloat32? Height=sFloat32? Density=sFloat32?
 cBlueprintLoader seq Blueprint=node!
-cBlueprintLoader/Blueprint one c2DMapBluePrint=node? cAnalogClockBlueprint=node? cAnimProceduralSceneryBlueprint=node? cAnimSceneryBlueprint=node? cAnimSignalBlueprint=node? cAssetBlockBlueprint=node? cBogeyBlueprint=node? cBoxEntityBlueprint=node? cCabCameraBlueprint=node? cCabOcclusionBlueprint=node? cCinematicCameraBlueprint=node? cCollisionVolumeBlueprint=node? cConsistBlueprint=node? cConsistFragmentBlueprint=node? cCouplingCameraBlueprint=node? cCouplingTypeBlueprint=node? cDLCBlueprint=node? cDecalBlueprint=node? cDerailmentCameraBlueprint=node? cDigitalClockBlueprint=node? cDriverBlueprint=node? cEditCameraBlueprint=node? cEditorShapeBlueprint=node? cEditorStoppingPointBlueprint=node? cEmitterBlueprint=node? cEngineBlueprint=node? cEngineSimBlueprint=node? cEngineSimSubSystemBlueprint=node? cExternalCameraBlueprint=node? cFiremanBlueprint=node? cFixedNetworkBlueprint=node? cGPSMarkerSetBlueprint=node? cGantryBlueprint=node? cGizmoBlueprint=node? cHeadLightBlueprint=node? cHeadOutCameraBlueprint=node? cInputMapperBlueprint=node? cIrregularAssetBlockBlueprint=node? cLevelCrossingBlueprint=node? cLoftSectionBlueprint=node? cMarkerBoardBlueprint=node? cMetadataBlueprint=node? cMilepostBlueprint=node? cNamedTextureSetBlueprint=node? cNetworkPropertyResourceManagerBlueprint=node? cOcclusionVolumeBlueprint=node? cPlatformCharactersBlueprint=node? cPlatformGateBlueprint=node? cPlatformSectionBlueprint=node? cPointLightBlueprint=node? cPortalBlueprint=node? cProceduralShapeBlueprint=node? cReskinBlueprint=node? cReverbEffectBlueprint=node? cRoadSectionBlueprint=node? cRouteBlueprint=node? cScenarioGizmoBlueprint=node? cScenarioSceneryBlueprint=node? cSceneryBlueprint=node? cScenerySnapPointBlueprint=node? cScreenSpaceDecalBlueprint=node? cScreenSpaceDecalMaterialBlueprint=node? cScriptableSceneryBlueprint=node? cShapeViewerCameraBlueprint=node? cSignalBlueprint=node? cSilverLiningWeatherBlueprint=node? cSkyInfoBP=node? cSoundBlueprint=node? cSpawnPointBlueprint=node? cSpeedLimitSignBlueprint=node? cSpotLightBlueprint=node? cTenderBlueprint=node? cTerrainTextureBluePrint=node? cTexturedBlockBlueprint=node? cTrackGantrySetBlueprint=node? cTrackGantrySetBlueprint2=node? cTrackMarkerAreaBlueprint=node? cTrackMarkerBlueprint=node? cTrackRulesBlueprint=node? cTrackSectionBlueprint=node? cTrackSideCameraBlueprint=node? cTrackSoundBlueprint=node? cTrafficControllerBlueprint=node? cTrainWashBlueprint=node? cTransferPointBlueprint=node? cTunnelBlueprint=node? cUIThemeBlueprint=node? cVehiclePropBlueprint=node? cWagonBlueprint=node? cWaterBlueprint=node? cWeatherPatternBP=node? cWeatherPatternExtensionBlueprint=node? cWhistleSignBlueprint=node? cWireConnectorBlueprint=node? cYardCameraBlueprint=node?
 cBogeyBlueprint seq WheelRadius=sFloat32? WheelGauge=sFloat32? Geometry=cDeltaString? Animation=cDeltaString? Powered=cDeltaString? SuspensionStiffness=sFloat32? SuspensionDamping=sFloat32? Axle=node? PivotOffset=node?
 cBogeyBlueprint-tag_sAxle seq Radius=sFloat32? HorizontalOffset=sFloat32? NodeId=cDeltaString? AnimationId=cDeltaString?
 cBogeyBlueprint-tag_sPivotOffset seq HorizontalOffset=sFloat32? VerticalOffset=sFloat32?
@@ -474,7 +475,7 @@ cConsistFragmentBlueprint seq Name=cDeltaString? ConsistEntry=node?
 cConsistValidRoute seq RouteGUID=cDeltaString*
 cContainerCargoDef seq Name=cDeltaString? MassInKg=sFloat32? Position=node?
 cControlContainerBlueprint seq InteriorInterface=node? CarriageInteriorInterface=node? HUDControlsPath=cDeltaString? MinimalHUDControlsPath=cDeltaString? HUDControlsTexturePath=cDeltaString? ControlValues=node? WiperPairs=node?
-cControlContainerBlueprint-cControlValue seq ControlName=cDeltaString? DefaultValue=sFloat32? nett_hierValue=sFloat32? MinimumValue=sFloat32? MaximumValue=sFloat32? BriefDescription=cDeltaString? LocalisedControlName=node? DetailedDescription=cDeltaString? ApplyToConsist=cDeltaString? HUDControlID=sUInt32* InterfaceElements=any?
+cControlContainerBlueprint-cControlValue seq ControlName=cDeltaString? DefaultValue=sFloat32? nett_hierValue=sFloat32? MinimumValue=sFloat32? MaximumValue=sFloat32? BriefDescription=cDeltaString? LocalisedControlName=node? DetailedDescription=cDeltaString? ApplyToConsist=cDeltaString? HUDControlID=sUInt32* InterfaceElements=node?
 cControlContainerBlueprint-cExteriorAnimation seq ElementName=cDeltaString? DifficultyType=cDeltaString? AnimationID=cDeltaString? AnimStyle=cDeltaString?
 cControlContainerBlueprint-cHudElement seq ElementName=cDeltaString? DifficultyType=cDeltaString? InterfaceLocation=cDeltaString?
 cControlContainerBlueprint-cInteriorDuoSwitch seq ElementName=cDeltaString? DifficultyType=cDeltaString? PickTransformName=cDeltaString? MovementType=cDeltaString? AnalogInputSensitivity=sFloat32? DigitalInputSensitivity=sFloat32? AnimationName=cDeltaString? OutputInterface=cDeltaString?
@@ -583,7 +584,7 @@ cGizmoBlueprint/PosOriComponent seq cPosOriBlueprint=node!
 cGizmoBlueprint/RenderComponent seq cSceneryRenderBlueprint=node!
 cHcColour seq Red=sFloat32? Green=sFloat32? Blue=sFloat32? Alpha=sFloat32?
 cHcR3dBox seq Width=sFloat32? Height=sFloat32? Depth=sFloat32? Element=node?
-cHcRMatrix4x4 seq e=sFloat32* Element=any?
+cHcRMatrix4x4 seq e=sFloat32* Element=node?
 cHcRVector4 seq Element=node?
 cHeadLightBlueprint seq Name=cDeltaString? BrowseInformation=node? RenderComponent=node? PosOriComponent=node? LightComponent=node? HeadLightFlareComponent=node?
 cHeadLightBlueprint/LightComponent seq cSpotLightComponentBlueprint=node!
@@ -627,7 +628,7 @@ cMilepostBlueprint/_posori seq cPosOriBlueprint=node!
 cMixTexDescriptor seq BaseTextureName=cDeltaString? BaseSpringTextureName=cDeltaString? BaseSummerTextureName=cDeltaString? BaseAutumnTextureName=cDeltaString? BaseWinterTextureName=cDeltaString? DisplayName=cDeltaString? LocalisedDisplayName=node? Wang=cDeltaString? FloraIndex=sUInt32? FloraDensity=sFloat32? Category=cDeltaString?
 cNamedTextureSetBlueprint seq Name=cDeltaString? TextureEntry=node?
 cNamedTextureSetBlueprint-sTextureEntry seq TextureName=cDeltaString? TextureID=cDeltaString?
-cNetworkPropertyResourceManagerBlueprint seq Unspecified=cDeltaString? TextureUp=cDeltaString? TextureDown=cDeltaString? TextureBoth=cDeltaString? TextureForwardArrow=cDeltaString? TextureBackwardArrow=cDeltaString? TextureDoubleArrow=cDeltaString? TextureCross=cDeltaString? TextureLineTypeMain=cDeltaString? TextureLineTypeYard=cDeltaString? TextureLineTypePassenger=cDeltaString? TextureLineTypeFreight=cDeltaString? PrimarySpeedIndicator=cDeltaString? TextureUnelectrified=cDeltaString? TextureFourthRail=cDeltaString? TextureThirdRail=cDeltaString? TextureOverheadWires=cDeltaString? TextureFlat=cDeltaString? TextureTilty=cDeltaString? UnevennessColourZeroPrecent=node? UnevennessColourHundredPrecent=node? TrackSpeedLimitTexture=node?
+cNetworkPropertyResourceManagerBlueprint seq Unspecified=cDeltaString? TextureUp=cDeltaString? TextureDown=cDeltaString? TextureBoth=cDeltaString? TextureForwardArrow=cDeltaString? TextureBackwardArrow=cDeltaString? TextureDoubleArrow=cDeltaString? TextureCross=cDeltaString? TextureLineTypeMain=cDeltaString? TextureLineTypeYard=cDeltaString? TextureLineTypePassenger=cDeltaString? TextureLineTypeFreight=cDeltaString? PrimarySpeedIndicator=cDeltaString? TextureUnelectrified=cDeltaString? TextureFourthRail=cDeltaString? TextureThirdRail=cDeltaString? TextureOverheadWires=cDeltaString? TextureFlat=cDeltaString? TextureTilty=cDeltaString? UnevennessColourZeroPrecent=node? UnevennessColourZeroPercent=node? UnevennessColourHundredPrecent=node? UnevennessColourHundredPercent=node? TrackSpeedLimitTexture=node?
 cNetworkPropertyResourceManagerBlueprint-sTrackSpeedLimitTexture seq TextureID=cDeltaString? Speed=sInt32?
 cOcclusionVolumeBlueprint seq Name=cDeltaString? BrowseInformation=node? PosOriComponent=node? VolumeComponent=node? LightOcclusionVolumeComponent=node?
 cOcclusionVolumeBlueprint/LightOcclusionVolumeComponent seq cOcclusionVolumeComponentBlueprint=node!

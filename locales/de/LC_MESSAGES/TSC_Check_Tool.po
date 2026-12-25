@@ -1851,6 +1851,12 @@ msgstr "Strukturwarnung"
 msgid "Misplaced element"
 msgstr "Falsche Verschachtelung"
 
+msgid "At least one copy of this component is empty. Compare the nested data in all copies before editing."
+msgstr "Mindestens eine Kopie dieser Komponente ist leer. Vergleichen Sie vor der Bearbeitung die Inhalte aller Kopien."
+
+msgid "Empty component"
+msgstr "Leere Komponente"
+
 msgid "Duplicate element"
 msgstr "Doppeltes Element"
 
@@ -1942,3 +1948,39 @@ msgstr "Doppelte d:id {}. Kopierte Elemente und Verweise prüfen."
 
 msgid "No target for ref {}. Restore the element or correct the reference."
 msgstr "Kein Ziel für ref {}. Element wiederherstellen oder Verweis korrigieren."
+
+msgid "Variant spelling"
+msgstr "Abweichende Schreibweise"
+
+msgid "Reopen editor"
+msgstr "Editor öffnen"
+
+msgid "Ignore and apply"
+msgstr "Ignorieren und übernehmen"
+
+msgid "Keep XML only"
+msgstr "Nur XML behalten"
+
+msgid "Duplicate IDs"
+msgstr "Doppelte IDs"
+
+msgid "Duplicate d:id {}. References may be ambiguous. Ignore and apply saves this edit with the remaining duplicates and backs up the original."
+msgstr "Doppelte d:id {}. Verweise können mehrdeutig sein. „Ignorieren und übernehmen“ speichert die Änderungen mit den verbleibenden Duplikaten und sichert das Original."
+
+msgid "Unrecognized GeoPcDx data"
+msgstr "Unbekannte GeoPcDx-Daten"
+
+msgid "No SERZ header or XML opening tag. Open the editor to restore geometry from a working copy."
+msgstr "Kein SERZ-Header oder XML-Starttag. Öffnen Sie den Editor, um die Geometrie aus einer intakten Kopie wiederherzustellen."
+
+msgid "Cannot extract geometry from {}. Select a working GeoPcDx copy?"
+msgstr "Geometrie aus {} konnte nicht gelesen werden. Intakte GeoPcDx-Kopie auswählen?"
+
+msgid "The selected file does not contain a cHcGeometry root."
+msgstr "Die ausgewählte Datei enthält kein cHcGeometry-Wurzelelement."
+
+msgid "Restore geometry?"
+msgstr "Geometrie wiederherstellen?"
+
+msgid "Replace {} with {} and open it for editing? The current file will be backed up as .bak. Closing the editor will not undo this replacement."
+msgstr "{} durch {} ersetzen und zum Bearbeiten öffnen? Die aktuelle Datei wird als .bak gesichert. Schließen des Editors macht den Austausch nicht rückgängig."

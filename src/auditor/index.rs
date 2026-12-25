@@ -60,7 +60,7 @@ pub(super) struct Context<'a> {
 
 use std::io::{Read, Seek, Write};
 type Entries = HashMap<PathBuf, Entry>;
-const PROFILES: &str = "blueprints-v4.bin";
+const PROFILES: &str = "blueprints-v8.bin";
 fn save<W: Write + Seek>(w: W, entries: &Shard) -> std::io::Result<W> {
     let mut zip = zip::ZipWriter::new(w);
     zip.start_file(

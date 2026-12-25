@@ -7,7 +7,6 @@ edition = "2024"
 indexmap = "2.14"
 bincode = { version = "2.0.1", default-features = false, features = ["std", "serde"] }
 arboard = "3.7.0"
-rfd = "0.18"
 walkdir = "2.5"
 rayon = "1.12"
 zip = { version = "9", default-features = false, features = ["deflate"] }
@@ -33,6 +32,12 @@ open = "5"
 gettext = "0.4"
 sha2 = "0.11.3"
 same-file = "1"
+
+[target.'cfg(target_env = "msvc")'.dependencies]
+rfd = { version = "0.18", features = ["common-controls-v6"] }
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+rfd = "0.18"
 
 [build-dependencies]
 slint-build = "1.19.1"

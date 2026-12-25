@@ -147,7 +147,19 @@ fn run_sync_loop(
         }
 
         match compile_edit(binary_path, &final_xml, Some(initial_xml)) {
-            Ok(bytes) => {
+            Ok((bytes, duplicates)) => {
+                if !duplicates.is_empty() {
+                    match ask_duplicate_ids(&duplicates) {
+                        DuplicateChoice::Retry => continue,
+                        DuplicateChoice::KeepXml => {
+                            return Err(crate::gettext!(
+                                "File saved as XML ({}), binary without changes.",
+                                xml_path.display()
+                            ));
+                        }
+                        DuplicateChoice::Apply => {}
+                    }
+                }
                 let backup = create_backup_file(binary_path)?;
                 if let Err(e) = write_binary_atomic(binary_path, &bytes) {
                     if let Some(backup_path) = backup
@@ -179,10 +191,14 @@ fn run_sync_loop(
 
 #[cfg(test)]
 fn compile_checked(path: &Path, xml: &str) -> Result<Vec<u8>, String> {
-    compile_edit(path, xml, None)
+    compile_edit(path, xml, None).map(|(bytes, _)| bytes)
 }
 
-fn compile_edit(path: &Path, xml: &str, original: Option<&str>) -> Result<Vec<u8>, String> {
+fn compile_edit(
+    path: &Path,
+    xml: &str,
+    original: Option<&str>,
+) -> Result<(Vec<u8>, Vec<u32>), String> {
     if xml.contains(crate::common::serz::INCOMPLETE) {
         return Err(incomplete_warning());
     }
@@ -204,7 +220,7 @@ fn compile_edit(path: &Path, xml: &str, original: Option<&str>) -> Result<Vec<u8
             error
         )
     })?;
-    check_links(&verified, original)?;
+    let duplicates = check_links(&verified, original)?;
     drop(verified);
     if has_extension_ignore_ascii_case(path, "bin") {
         let mut inspector = crate::common::serz::blueprint::Inspector::default();
@@ -216,12 +232,12 @@ fn compile_edit(path: &Path, xml: &str, original: Option<&str>) -> Result<Vec<u8
             ));
         }
     }
-    Ok(bytes)
+    Ok((bytes, duplicates))
 }
 
-// Only reject new ambiguities. Existing add-ons can reuse IDs or
+// Only report new ambiguities. Existing add-ons can reuse IDs or
 // contain external references. Never change identity on the user's behalf.
-fn check_links(tree: &SerzNode, original: Option<&str>) -> Result<(), String> {
+fn check_links(tree: &SerzNode, original: Option<&str>) -> Result<Vec<u32>, String> {
     use std::collections::BTreeMap;
     #[derive(Default)]
     struct Links {
@@ -264,30 +280,66 @@ fn check_links(tree: &SerzNode, original: Option<&str>) -> Result<(), String> {
     links.collect(tree);
     let problems = links.problems();
     if problems.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut before = Links::default();
     if let Some((tree, _)) = original.and_then(|s| SerzNode::from_xml_str(s).ok()) {
         before.collect(&tree);
     }
     let old = before.problems();
+    let mut duplicates = Vec::new();
     for ((id, duplicate), n) in problems {
         if old.get(&(id, duplicate)).copied().unwrap_or_default() >= n {
             continue;
         }
-        return Err(if duplicate {
-            crate::gettext!(
-                "Duplicate d:id {}. Check copied elements and their references.",
-                id
-            )
+        if duplicate {
+            duplicates.push(id);
         } else {
-            crate::gettext!(
+            return Err(crate::gettext!(
                 "No target for ref {}. Restore the element or correct the reference.",
                 id
-            )
-        });
+            ));
+        }
     }
-    Ok(())
+    Ok(duplicates)
+}
+
+enum DuplicateChoice {
+    Retry,
+    Apply,
+    KeepXml,
+}
+
+fn ask_duplicate_ids(ids: &[u32]) -> DuplicateChoice {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    let mut list = ids
+        .iter()
+        .take(12)
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ids.len() > 12 {
+        list.push_str(", …");
+    }
+    let retry = crate::gettext!("Reopen editor");
+    let apply = crate::gettext!("Ignore and apply");
+    let keep = crate::gettext!("Keep XML only");
+    let result = MessageDialog::new()
+        .set_title(crate::gettext!("Duplicate IDs"))
+        .set_level(MessageLevel::Warning)
+        .set_description(crate::gettext!(
+            "Duplicate d:id {}. References may be ambiguous. Ignore and apply saves this edit with the remaining duplicates and backs up the original.",
+            list
+        ))
+        .set_buttons(MessageButtons::YesNoCancelCustom(retry.clone(), apply.clone(), keep))
+        .show();
+    match result {
+        MessageDialogResult::Custom(label) if label == retry => DuplicateChoice::Retry,
+        MessageDialogResult::Custom(label) if label == apply => DuplicateChoice::Apply,
+        MessageDialogResult::Yes => DuplicateChoice::Retry,
+        MessageDialogResult::No => DuplicateChoice::Apply,
+        _ => DuplicateChoice::KeepXml,
+    }
 }
 
 fn ask_retry_on_xml_error(err: &str) -> bool {
@@ -316,6 +368,14 @@ fn install_repair(
     original: &[u8],
     plan: &crate::common::serz::repair::Plan,
 ) -> Result<PathBuf, String> {
+    install_with_backup(path, original, &plan.bytes)
+}
+
+fn install_with_backup(
+    path: &Path,
+    original: &[u8],
+    replacement: &[u8],
+) -> Result<PathBuf, String> {
     use std::io::Write;
     let parent = path.parent().ok_or("Missing parent directory")?;
     let unchanged = || -> Result<(), String> {
@@ -338,7 +398,7 @@ fn install_repair(
         f.as_file().sync_all()?;
         Ok(f)
     };
-    let fixed = stage(&plan.bytes).map_err(|e| e.to_string())?;
+    let fixed = stage(replacement).map_err(|e| e.to_string())?;
     let mut backup = stage(original).map_err(|e| e.to_string())?;
     let mut n = 0;
     let backup_path = loop {
@@ -461,6 +521,51 @@ fn repair_or_draft(path: &Path, raw: &[u8], error: &str) -> Result<Option<String
     }
 }
 
+fn geometry_copy_xml(bytes: &[u8]) -> Result<String, String> {
+    match SerzReader::new(bytes).parse()? {
+        SerzNode::Element { name, .. } if name == "cHcGeometry" => tracks_bin_to_xml(bytes),
+        _ => Err(crate::gettext!(
+            "The selected file does not contain a cHcGeometry root."
+        )),
+    }
+}
+
+fn restore_geometry(path: &Path, original: &[u8]) -> Result<Option<String>, String> {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    let confirm = |message: String| {
+        MessageDialog::new()
+            .set_title(crate::gettext!("Restore geometry?"))
+            .set_description(message)
+            .set_level(MessageLevel::Warning)
+            .set_buttons(MessageButtons::YesNo)
+            .show()
+            == MessageDialogResult::Yes
+    };
+    if !confirm(crate::gettext!(
+        "Cannot extract geometry from {}. Select a working GeoPcDx copy?",
+        path.display()
+    )) {
+        return Ok(None);
+    }
+    let Some(source) = rfd::FileDialog::new()
+        .add_filter("GeoPcDx", &["GeoPcDx", "bak"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let bytes = fs::read(&source).map_err(|e| e.to_string())?;
+    let xml = geometry_copy_xml(&bytes)?;
+    if !confirm(crate::gettext!(
+        "Replace {} with {} and open it for editing? The current file will be backed up as .bak. Closing the editor will not undo this replacement.",
+        path.display(),
+        source.display()
+    )) {
+        return Ok(None);
+    }
+    install_with_backup(path, original, &bytes)?;
+    Ok(Some(xml))
+}
+
 fn resolve_temp_xml(
     binary_asset_path: &Path,
     temp_xml_path: &Path,
@@ -480,12 +585,26 @@ fn resolve_temp_xml(
             let raw = fs::read(binary_asset_path).map_err(|e| {
                 crate::gettext!("Failed to read {}: {}", binary_asset_path.display(), e)
             })?;
-            match tracks_bin_to_xml(&raw) {
-                Ok(xml) => xml,
-                Err(error) => match repair_or_draft(binary_asset_path, &raw, &error)? {
-                    Some(xml) => xml,
-                    None => return Ok(None),
-                },
+            if has_extension_ignore_ascii_case(binary_asset_path, "GeoPcDx")
+                && !raw.starts_with(b"SERZ")
+            {
+                let text = crate::assets::decode_xml_bytes(&raw);
+                if text.trim_start().starts_with('<') {
+                    text
+                } else {
+                    let Some(xml) = restore_geometry(binary_asset_path, &raw)? else {
+                        return Ok(None);
+                    };
+                    xml
+                }
+            } else {
+                match tracks_bin_to_xml(&raw) {
+                    Ok(xml) => xml,
+                    Err(error) => match repair_or_draft(binary_asset_path, &raw, &error)? {
+                        Some(xml) => xml,
+                        None => return Ok(None),
+                    },
+                }
             }
         } else {
             read_serz_xml(binary_asset_path).map_err(|e| e.to_string())?

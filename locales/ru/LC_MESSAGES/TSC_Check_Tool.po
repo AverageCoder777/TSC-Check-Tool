@@ -3227,6 +3227,12 @@ msgstr "Предупреждение о структуре"
 msgid "Misplaced element"
 msgstr "Неверная вложенность"
 
+msgid "At least one copy of this component is empty. Compare the nested data in all copies before editing."
+msgstr "Компонент пуст. Проверьте вложенные данные и сравните с другими копиями, если они есть."
+
+msgid "Empty component"
+msgstr "Пустой компонент"
+
 msgid "Duplicate element"
 msgstr "Повтор элемента"
 
@@ -3318,3 +3324,39 @@ msgstr "Повторяется d:id {}. Проверьте скопирован�
 
 msgid "No target for ref {}. Restore the element or correct the reference."
 msgstr "Для ref {} не найден элемент. Восстановите его или исправьте ссылку."
+
+msgid "Variant spelling"
+msgstr "Вариант написания элемента"
+
+msgid "Reopen editor"
+msgstr "Открыть редактор"
+
+msgid "Ignore and apply"
+msgstr "Игнорировать и применить"
+
+msgid "Keep XML only"
+msgstr "Оставить только XML"
+
+msgid "Duplicate IDs"
+msgstr "Повторяющиеся ID"
+
+msgid "Duplicate d:id {}. References may be ambiguous. Ignore and apply saves this edit with the remaining duplicates and backs up the original."
+msgstr "Повторяются d:id {}. Ссылки ref могут быть неоднозначными. Кнопка «Игнорировать и применить» сохранит изменения с оставшимися повторами и создаст резервную копию оригинала."
+
+msgid "Unrecognized GeoPcDx data"
+msgstr "Неизвестный формат GeoPcDx"
+
+msgid "No SERZ header or XML opening tag. Open the editor to restore geometry from a working copy."
+msgstr "Нет заголовка SERZ или открывающего тега XML. Откройте редактор, чтобы восстановить геометрию из исправной копии."
+
+msgid "Cannot extract geometry from {}. Select a working GeoPcDx copy?"
+msgstr "Из {} не удалось извлечь геометрию. Выбрать исправную копию GeoPcDx?"
+
+msgid "The selected file does not contain a cHcGeometry root."
+msgstr "В выбранном файле нет корневого элемента cHcGeometry."
+
+msgid "Restore geometry?"
+msgstr "Восстановить геометрию?"
+
+msgid "Replace {} with {} and open it for editing? The current file will be backed up as .bak. Closing the editor will not undo this replacement."
+msgstr "Заменить {} копией из {} и открыть для редактирования? Текущий файл сохранится в .bak. Закрытие редактора не отменит замену."

@@ -8,6 +8,12 @@ const DOMAIN: &str = env!("CARGO_PKG_NAME");
 fn main() {
     println!("cargo:rerun-if-changed=locales");
 
+    // RFD custom buttons require TaskDialogIndirect in Common Controls v6.
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
+    }
+
     // 1. Slint вшивает .po напрямую
     let config = slint_build::CompilerConfiguration::new().with_bundled_translations("locales");
     slint_build::compile_with_config("ui/app.slint", config).unwrap();

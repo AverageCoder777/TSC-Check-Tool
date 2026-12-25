@@ -122,6 +122,11 @@ pub(super) fn explain(path: &Path, raw: &str) -> Diagnostic {
             gettext!("Too many nested sections"),
             gettext!("The object exceeds the depth limit of the reader."),
         )
+    } else if raw.starts_with("Unknown GeoPcDx:") {
+        (
+            gettext!("Unrecognized GeoPcDx data"),
+            gettext!("No SERZ header or XML opening tag. Open the editor to restore geometry from a working copy."),
+        )
     } else if raw.starts_with("XML: ")
         || raw
             .split_once(':')

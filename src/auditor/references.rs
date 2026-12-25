@@ -142,6 +142,13 @@ pub(super) fn parse_profiled(
     } else {
         use xml::reader::XmlEvent::*;
         let xml = crate::assets::decode_xml_bytes(bytes);
+        if ext.eq_ignore_ascii_case("geopcdx") && !xml.trim_start().starts_with('<') {
+            return Err(format!(
+                "Unknown GeoPcDx: {} bytes, prefix {:02X?}",
+                bytes.len(),
+                &bytes[..bytes.len().min(8)]
+            ));
+        }
         if xml.trim().is_empty() {
             return Err("Empty input".into());
         }
@@ -265,4 +272,12 @@ pub(super) fn extract_bin_references(xml: &str, product: &Path) -> Refs {
         product,
     )
     .unwrap()
+}
+
+#[test]
+fn unknown_geometry_is_not_an_xml_error() {
+    let raw = [0x80, 0x7e, 0xff, 0xff];
+    let reason = parse(&raw, "geopcdx", Path::new(".")).unwrap_err();
+    assert!(reason.starts_with("Unknown GeoPcDx:"));
+    assert!(parse(b"<broken>", "geopcdx", Path::new(".")).unwrap_err().starts_with("XML:"));
 }

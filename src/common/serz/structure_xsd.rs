@@ -28,22 +28,36 @@ fn type_id(name: &str) -> String {
 }
 
 fn write_rule(out: &mut String, name: &str, r: &Rule) {
-    let (group, limits) = match r.mode {
-        "seq" => ("sequence", ""),
-        "all" => ("all", ""),
-        "one" => ("choice", ""),
-        "optional" => ("choice", r#" minOccurs="0""#),
-        _ => ("choice", r#" minOccurs="0" maxOccurs="unbounded""#),
+    if name == "Blueprint" {
+        out.push_str(r#"<xs:complexType name="T_Blueprint"><xs:choice><xs:group ref="BlueprintClasses"/><xs:element name="iBlueprintLibrary-cAbsoluteBlueprintID" type="T_iBlueprintLibrary-cAbsoluteBlueprintID"/></xs:choice><xs:anyAttribute processContents="skip"/></xs:complexType>"#);
+        return;
+    }
+    let classes = name == "cBlueprintLoader/Blueprint";
+    let mixed = if matches!(name, "InterfaceElements" | "Element") {
+        r#" mixed="true""#
+    } else {
+        ""
     };
-    writeln!(
-        out,
-        r#"<xs:complexType name="{}"><xs:{group}{limits}>"#,
-        type_id(name)
-    )
-    .unwrap();
+    if classes {
+        out.push_str(r#"<xs:group name="BlueprintClasses">"#);
+    } else {
+        writeln!(out, r#"<xs:complexType name="{}"{mixed}>"#, type_id(name)).unwrap();
+    }
+    // XSD 1.0 cannot express "at most one populated copy". Let the
+    // validator compare siblings, including empty component placeholders.
+    let components = r
+        .children
+        .iter()
+        .any(|c| c.name.ends_with("Component") && c.count == b'?');
+    let placeholder = name.split_once('/').is_some_and(|(owner, field)| {
+        field.ends_with("Component")
+            && RULES[owner].children[RULES[owner].index[field]].count == b'?'
+    });
+    let mut fields = String::new();
+    let mut required = String::new();
     for c in &r.children {
-        let min = usize::from(group == "choice" || c.count == b'!');
-        let max = if c.count == b'*' && group != "choice" {
+        let min = usize::from(c.count == b'!' && !placeholder);
+        let max = if c.count == b'*' || c.variant == Some("repeat") {
             "unbounded"
         } else {
             "1"
@@ -55,16 +69,55 @@ fn write_rule(out: &mut String, name: &str, r: &Rule) {
         } else {
             format!("P_{}", c.ty)
         };
-        writeln!(
+        let target = if components && min == 1 {
+            &mut required
+        } else {
+            &mut fields
+        };
+        if components || matches!(r.mode, "one" | "optional" | "list") {
+            writeln!(target, r#"<xs:element name="{}" type="{ty}"/>"#, c.name).unwrap();
+        } else {
+            writeln!(
+                target,
+                r#"<xs:element name="{}" type="{ty}" minOccurs="{min}" maxOccurs="{max}"/>"#,
+                c.name
+            )
+            .unwrap();
+        }
+    }
+    let list = || format!(r#"<xs:choice minOccurs="0" maxOccurs="unbounded">{fields}</xs:choice>"#);
+    if !required.is_empty() {
+        // RailVehicleComponent is mandatory exactly once, in any position.
+        let optional = list();
+        write!(
             out,
-            r#"<xs:element name="{}" type="{ty}" minOccurs="{min}" maxOccurs="{max}"/>"#,
-            c.name
+            "<xs:sequence>{optional}{required}{optional}</xs:sequence>"
         )
         .unwrap();
+    } else if components || r.mode == "list" {
+        out.push_str(&list());
+    } else {
+        let (group, limits) = match r.mode {
+            "one" => ("choice", ""),
+            "optional" => ("choice", r#" minOccurs="0""#),
+            "seq"
+                if r.children
+                    .iter()
+                    .any(|c| c.count == b'*' || c.variant == Some("repeat")) =>
+            {
+                ("sequence", "")
+            }
+            // Field order inferred from samples is advisory.
+            _ => ("all", ""),
+        };
+        write!(out, "<xs:{group}{limits}>{fields}</xs:{group}>").unwrap();
     }
-    write!(out, "</xs:{group}>").unwrap();
+    if classes {
+        out.push_str(r#"</xs:group><xs:complexType name="T_cBlueprintLoader__Blueprint"><xs:group ref="BlueprintClasses"/><xs:anyAttribute processContents="skip"/></xs:complexType>"#);
+        return;
+    }
     // Element-only content already accepts XML whitespace but no text.
-    if name == "Children" {
+    if matches!(name, "Children" | "InterfaceElements" | "Element") {
         out.push_str(r#"<xs:attribute ref="d:type" fixed="cDeltaString"/>"#);
     }
     out.push_str(r#"<xs:anyAttribute processContents="skip"/></xs:complexType>"#);

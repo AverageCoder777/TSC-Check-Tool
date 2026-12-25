@@ -15,11 +15,13 @@ pub(crate) fn associate(xml: &mut String) {
     }
 }
 
+#[derive(Clone)]
 struct Child {
     name: &'static str,
     ty: &'static str,
     count: u8,
     nested: Option<&'static str>,
+    variant: Option<&'static str>,
 }
 struct Rule {
     mode: &'static str,
@@ -41,6 +43,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
                     ty: &t[..t.len() - 1],
                     count: t.as_bytes()[t.len() - 1],
                     nested: None,
+                    variant: None,
                 }
             })
             .collect();
@@ -58,6 +61,32 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
             },
         );
     }
+    for line in include_str!("variants.txt").lines() {
+        let mut words = line.split_ascii_whitespace();
+        let rule = rules.get_mut(words.next().unwrap()).unwrap();
+        let index = rule.index[words.next().unwrap()];
+        rule.children[index].variant = Some(words.next().unwrap());
+    }
+    // Only nested Blueprint wrappers can contain a reference instead of a class.
+    let children = rules["Blueprint"]
+        .children
+        .iter()
+        .filter(|c| c.name != "iBlueprintLibrary-cAbsoluteBlueprintID")
+        .cloned()
+        .collect::<Vec<_>>();
+    let index = children
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.name, i))
+        .collect();
+    rules.insert(
+        "cBlueprintLoader/Blueprint",
+        Rule {
+            mode: "one",
+            children,
+            index,
+        },
+    );
     let names: HashMap<_, _> = rules.keys().map(|&s| (s, s)).collect();
     for (&parent, rule) in &mut rules {
         for child in &mut rule.children {
@@ -86,9 +115,18 @@ impl Issue {
         match self.code.as_str() {
             "count" => gettext!("Incorrect d:serz_ver"),
             "parent" => gettext!("Misplaced element"),
-            "duplicate" => gettext!("Duplicate element"),
+            "duplicate" | "empty_component" => format!(
+                "{} {}",
+                if self.code == "empty_component" {
+                    gettext!("Empty component")
+                } else {
+                    gettext!("Duplicate element")
+                },
+                self.path.rsplit('/').next().unwrap_or_default()
+            ),
             "missing" => gettext!("Missing required element"),
             "order" => gettext!("Unexpected element order"),
+            "variant" => gettext!("Variant spelling"),
             "type" => gettext!("Unexpected d:type"),
             "value" => gettext!("Invalid property value"),
             _ => gettext!("Unrecognized element"),
@@ -111,6 +149,9 @@ impl Issue {
             }
             "missing" => gettext!(
                 "Find the parent of the missing element in the path above. Compare it with an intact object of the same class. Restore the missing element and its value from the original. Do not invent IDs or paths."
+            ),
+            "empty_component" => gettext!(
+                "At least one copy of this component is empty. Compare the nested data in all copies before editing."
             ),
             "duplicate" => gettext!(
                 "Compare both occurrences, including IDs and nested data. Keep the one confirmed by the original. If the contents differ, do not delete either blindly."
@@ -147,10 +188,20 @@ impl Issue {
         text
     }
 }
+struct Component {
+    name: &'static str,
+    populated: bool,
+    repeated: bool,
+    missing: Vec<Issue>,
+}
+
 struct Frame {
     name: &'static str,
     rule: Option<&'static Rule>,
     seen: u128,
+    has_data: bool,
+    components: Vec<Component>,
+    issue_start: usize,
     has_child: bool,
     string_children: bool,
     last: Option<usize>,
@@ -246,18 +297,15 @@ impl Validator {
                     nested = child.nested;
                     let previous = parent.last;
                     let bit = 1u128 << i;
-                    let duplicate = child.count != b'*' && parent.seen & bit != 0;
+                    let repeated = parent.seen & bit != 0;
+                    let duplicate = child.count != b'*' && repeated;
                     let extra = matches!(rule.mode, "one" | "optional") && had_child;
                     parent.seen |= bit;
                     parent.last = Some(i);
-                    if duplicate || extra {
-                        self.report(
-                            "duplicate",
-                            name,
-                            "",
-                            !extra && child.count != b'!' && !name.ends_with("Component"),
-                            line,
-                        );
+                    if child.variant == Some("repeat") && repeated {
+                        self.report("duplicate", name, "", true, line);
+                    } else if (duplicate && !name.ends_with("Component")) || extra {
+                        self.report("duplicate", name, "", !extra && child.count != b'!', line);
                     } else if rule.mode == "seq" && previous.is_some_and(|p| p > i) {
                         self.report(
                             "order",
@@ -267,13 +315,26 @@ impl Validator {
                             line,
                         );
                     }
+                    if let Some(spelling) = child.variant.filter(|&s| s != "repeat") {
+                        self.report("variant", name, spelling, true, line);
+                    }
                     // Some exports serialize an empty list as a property
                     // containing just XML indentation. Keep the original value.
                     string_children = parent_name == "cEntityContainerBlueprint"
                         && name == "Children"
                         && child.ty == "node"
                         && ty == "cDeltaString";
-                    if !string_children && child.ty != "any" && ty != child.ty {
+                    let string_list = matches!(
+                        (parent_name, name),
+                        (
+                            "cControlContainerBlueprint-cControlValue",
+                            "InterfaceElements"
+                        ) | ("cHcRMatrix4x4", "Element")
+                    ) && ty == "cDeltaString";
+                    if string_list {
+                        self.report("type", name, "node", true, line);
+                        nested = None;
+                    } else if !string_children && child.ty != "any" && ty != child.ty {
                         self.report("type", name, child.ty, false, line);
                         nested = None;
                     }
@@ -311,6 +372,16 @@ impl Validator {
             name: tag,
             rule: nested.and_then(|k| RULES.get(k)),
             seen: 0,
+            // List entries can carry identity even without scalar fields.
+            has_data: self.stack.last().is_some_and(|p| {
+                p.rule.is_some_and(|r| {
+                    r.index
+                        .get(name)
+                        .is_some_and(|&i| r.children[i].count == b'*' && ty == "node")
+                })
+            }),
+            components: Vec::new(),
+            issue_start: self.issues.len(),
             has_child: false,
             string_children,
             last: None,
@@ -318,6 +389,9 @@ impl Validator {
         });
     }
     fn text(&mut self, text: &str) {
+        if let Some(frame) = self.stack.last_mut() {
+            frame.has_data |= !text.trim().is_empty();
+        }
         if let Some(frame) = self.stack.last()
             && frame.name == "Children"
             && frame.rule.is_some()
@@ -360,7 +434,67 @@ impl Validator {
                 }
             }
         }
-        self.stack.pop();
+        let Some(frame) = self.stack.pop() else {
+            return;
+        };
+        // Keep deferred diagnostics for components without a second copy.
+        for component in frame.components {
+            if !component.repeated {
+                self.issues.extend(
+                    component
+                        .missing
+                        .into_iter()
+                        .take(16usize.saturating_sub(self.issues.len())),
+                );
+            }
+        }
+        let Some(parent) = self.stack.last_mut() else {
+            return;
+        };
+        parent.has_data |= frame.has_data;
+        if !frame.name.ends_with("Component") {
+            return;
+        }
+
+        // Defer missing children of an empty placeholder until its siblings are known.
+        let mut missing = Vec::new();
+        if !frame.has_data {
+            for i in (frame.issue_start..self.issues.len()).rev() {
+                if self.issues[i].code == "missing" {
+                    missing.push(self.issues.remove(i));
+                }
+            }
+            missing.reverse();
+        }
+        let optional = parent.rule.is_some_and(|rule| {
+            rule.index
+                .get(frame.name)
+                .is_some_and(|&i| rule.children[i].count == b'?')
+        });
+        let empty_optional = optional && !frame.has_child && !missing.is_empty();
+        if empty_optional {
+            missing.clear();
+        }
+        if let Some(previous) = parent.components.iter_mut().find(|c| c.name == frame.name) {
+            let conflict = previous.populated && frame.has_data;
+            previous.populated |= frame.has_data;
+            previous.repeated = true;
+            if conflict {
+                self.report("duplicate", frame.name, "", optional, frame.line);
+            } else {
+                self.report("empty_component", frame.name, "", true, frame.line);
+            }
+        } else {
+            parent.components.push(Component {
+                name: frame.name,
+                populated: frame.has_data,
+                repeated: false,
+                missing,
+            });
+            if empty_optional {
+                self.report("empty_component", frame.name, "", true, frame.line);
+            }
+        }
     }
     pub fn observe(&mut self, event: &FieldEvent) {
         match event {
@@ -371,6 +505,9 @@ impl Validator {
             FieldEvent::End => self.end(),
             FieldEvent::Field(name, t) | FieldEvent::Value(name, _, t) => {
                 self.enter(name, t, 0);
+                if matches!(event, FieldEvent::Field(..)) {
+                    self.stack.last_mut().unwrap().has_data = true;
+                }
                 if let FieldEvent::Value(_, text, _) = event {
                     self.text(text);
                 }
@@ -483,7 +620,7 @@ pub(crate) fn check_xml(text: &str) -> Result<Vec<Issue>, String> {
                     if check.stack.last().is_some_and(|f| !f.name.is_empty())
                         && !valid_value(&ty, &value)
                     {
-                        check.report("value", "", &ty, false, line);
+                        check.report("value", "", &ty, ty == "ref", line);
                     }
                 }
                 check.end();
@@ -506,7 +643,84 @@ mod tests {
         )
     }
     fn both(body: &str) -> Vec<Issue> {
-        let xml = doc(body);
+        check_both(doc(body))
+    }
+    #[test]
+    fn observed_variants_are_advisory() {
+        let body = r#"<RailVehicleComponent><cEngineComponentBlueprint><DriverPNSEent d:type="cDeltaString">eTrue</DriverPNSEent></cEngineComponentBlueprint></RailVehicleComponent>
+        <ControlContainerComponent><cControlContainerBlueprint><ControlValues><cControlContainerBlueprint-cControlValue>
+        <InterfaceElements><cControlContainerBlueprint-cInteriorPushButton><AutoRelease d:type="cDeltaString">eTrue</AutoRelease><AutoRelease d:type="cDeltaString">eFalse</AutoRelease></cControlContainerBlueprint-cInteriorPushButton></InterfaceElements>
+        </cControlContainerBlueprint-cControlValue></ControlValues></cControlContainerBlueprint></ControlContainerComponent>"#;
+        let issues = check_both(doc(body).replace("cSceneryBlueprint", "cEngineBlueprint"));
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(issues.iter().all(|i| i.warning));
+        assert_eq!(issues[0].expected, "DriverPresent");
+        assert!(issues[1].path.ends_with("/AutoRelease"));
+    }
+
+    #[test]
+    fn empty_wagon_components_respect_requiredness() {
+        let wagon = |body| check_both(doc(body).replace("cSceneryBlueprint", "cWagonBlueprint"));
+        let issues = wagon(
+            "<RailVehicleComponent><cWagonComponentBlueprint/></RailVehicleComponent><CargoComponent/>",
+        );
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert!(issues[0].warning && issues[0].code == "empty_component");
+        assert!(issues[0].path.ends_with("/CargoComponent"));
+        let issues = wagon("<RailVehicleComponent/>");
+        assert!(issues.iter().any(|i| i.code == "missing" && !i.warning));
+    }
+
+    #[test]
+    fn component_duplicates() {
+        let empty = "<RenderComponent/>";
+        let full = r#"<RenderComponent><cSceneryRenderBlueprint><GeometryID d:type="cDeltaString">model</GeometryID></cSceneryRenderBlueprint></RenderComponent>"#;
+        assert!(
+            both(empty)
+                .iter()
+                .any(|i| i.code == "empty_component" && i.warning)
+        );
+        for body in [
+            format!("{empty}{full}"),
+            format!("{full}{empty}"),
+            format!("{empty}<ContainerComponent/>{full}<ContainerComponent/>"),
+        ] {
+            let issues = both(&body);
+            assert!(issues.iter().all(|i| i.warning), "{issues:?}");
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.code == "empty_component" && i.title().contains("RenderComponent"))
+            );
+        }
+        assert!(
+            both(&format!("{full}{empty}{full}"))
+                .iter()
+                .any(|i| i.code == "duplicate" && i.warning)
+        );
+    }
+    #[test]
+    fn cargo_duplicates() {
+        let empty = r#"<CargoComponent><cCargoComponentBlueprint><CargoDef/><CargoBlueprintID><iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider d:type="cDeltaString"></Provider><Product d:type="cDeltaString"></Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID d:type="cDeltaString"></BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID></CargoBlueprintID></cCargoComponentBlueprint></CargoComponent>"#;
+        let full = empty.replace("<CargoDef/>", "<CargoDef><cBulkCargoDef/></CargoDef>");
+        let check = |a: &str, b: &str| {
+            check_both(doc(&format!("<RailVehicleComponent><cEngineComponentBlueprint/></RailVehicleComponent>{a}{b}")).replace("cSceneryBlueprint", "cEngineBlueprint"))
+        };
+        for issues in [check(empty, &full), check(&full, empty)] {
+            assert!(issues.iter().all(|i| i.warning), "{issues:?}");
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.code == "empty_component" && i.title().contains("CargoComponent"))
+            );
+        }
+        assert!(
+            check(&full, &full)
+                .iter()
+                .any(|i| i.code == "duplicate" && i.warning)
+        );
+    }
+    fn check_both(xml: String) -> Vec<Issue> {
         let issues = check_xml(&xml).unwrap();
         let data = compile_tracks_xml_to_bin(&xml).unwrap();
         let mut v = Validator::default();
@@ -540,7 +754,7 @@ mod tests {
         }
         let container = "<ContainerComponent><cEntityContainerBlueprint><Children/></cEntityContainerBlueprint></ContainerComponent>";
         assert!(both(container).is_empty());
-        assert_eq!(both(&container.repeat(2))[0].code, "duplicate");
+        assert_eq!(both(&container.repeat(2))[0].code, "empty_component");
         let order = both(&format!(
             "{container}<RenderComponent><cSceneryRenderBlueprint/></RenderComponent>"
         ));

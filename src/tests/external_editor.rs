@@ -268,7 +268,28 @@ fn link_checks_do_not_renumber_or_break_external_references() {
     let duplicate = original.replace("</Root>", r#"<Item d:id="7"/></Root>"#);
     assert!(compile_edit(file, original, None).is_ok());
     assert!(compile_edit(file, &broken, Some(original)).is_err());
-    assert!(compile_edit(file, &duplicate, Some(original)).is_err());
+    let (bytes, ids) = compile_edit(file, &duplicate, Some(original)).unwrap();
+    assert_eq!(ids, vec![7]);
+    assert_eq!(
+        tracks_bin_to_xml(&bytes)
+            .unwrap()
+            .matches(r#"d:id="7""#)
+            .count(),
+        2
+    );
+    assert!(
+        compile_edit(file, &duplicate, Some(&duplicate))
+            .unwrap()
+            .1
+            .is_empty()
+    );
+    let partial = duplicate.replace("</Root>", r#"<A d:id="9"/><B d:id="9"/></Root>"#);
+    assert_eq!(
+        compile_edit(file, &partial, Some(original)).unwrap().1,
+        vec![7, 9]
+    );
+    let invalid = partial.replace(">7</Link>", ">99</Link>");
+    assert!(compile_edit(file, &invalid, Some(original)).is_err());
     assert!(compile_edit(file, &broken, Some(&broken)).is_ok());
 }
 
@@ -282,10 +303,37 @@ fn check_tea_edit() {
     let begin = edit.find("<ScriptComponent ").unwrap();
     let end = edit.find("</ScriptComponent>").unwrap() + "</ScriptComponent>".len();
     edit.replace_range(begin..end, "");
-    let bytes = compile_edit(Path::new("TEA_W3_Loaded.bin"), &edit, Some(&xml)).unwrap();
+    let (bytes, _) = compile_edit(Path::new("TEA_W3_Loaded.bin"), &edit, Some(&xml)).unwrap();
     let out = tracks_bin_to_xml(&bytes).unwrap();
     assert!(out.contains(r#"<cWagonBlueprint d:serz_ver="7">"#));
     assert!(out.contains(">100</Mass>"));
     assert!(out.contains(r#"d:alt_encoding="0000000000005940""#));
     assert_eq!(compile_tracks_xml_to_bin(&out).unwrap(), bytes);
+}
+
+#[test]
+fn geometry_copy_requires_a_complete_geometry_tree() {
+    assert!(geometry_copy_xml(&[0x80, 0x7e, 0xff, 0xff]).is_err());
+    for name in ["cHcGeometry", "cBlueprintLoader"] {
+        let root = SerzNode::Element {
+            name: name.into(),
+            id: 1,
+            version: 1,
+            children: vec![],
+        };
+        let bytes = encode_to_vec(&root, None).unwrap();
+        assert_eq!(geometry_copy_xml(&bytes).is_ok(), name == "cHcGeometry");
+        assert!(geometry_copy_xml(&bytes[..bytes.len() - 1]).is_err());
+    }
+}
+
+#[test]
+fn text_geometry_opens_as_an_editable_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("text.GeoPcDx");
+    let draft = generate_temp_xml_path(&path);
+    let text = "  <cHcGeometry>";
+    fs::write(&path, text).unwrap();
+    assert_eq!(resolve_temp_xml(&path, &draft).unwrap().as_deref(), Some(text));
+    assert_eq!(fs::read_to_string(path).unwrap(), text);
 }

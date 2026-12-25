@@ -1,0 +1,21 @@
+{
+  "name": "tsc-serz",
+  "displayName": "TSC Check Tool – SERZ",
+  "publisher": "tsc-check-tool",
+  "description": "Live warnings for Train Simulator XML identifiers, references and blueprint variants.",
+  "version": "0.2.1",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "activationEvents": [
+    "onLanguage:xml"
+  ],
+  "main": "./extension.js",
+  "scripts": {
+    "test": "node --test test.js"
+  },
+  "private": true,
+  "dependencies": {
+    "sax": "1.8.1"
+  }
+}
