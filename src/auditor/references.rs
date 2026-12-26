@@ -224,7 +224,8 @@ fn leaf(t: &str, value: &str, ext: &str, parent: &str, out: &mut Refs) {
         out.push((Geometry, path));
         return;
     } else if ext != "bin" {
-        if !((t == "e" && matches!(parent, "texturebyname" | "texture"))
+        // SERZ stores list items without a name. XML renders them as <e>.
+        if !((matches!(t, "" | "e") && matches!(parent, "texturebyname" | "texture"))
             || matches!(t, "texturebyname" | "texture" | "texturename"))
         {
             return;

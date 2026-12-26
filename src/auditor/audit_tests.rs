@@ -21,6 +21,23 @@ fn has(rows: &[BrokenResourceRef], name: &str, kind: AssetResourceKind) -> bool 
         .any(|r| r.kind == kind && r.expected_path.ends_with(name))
 }
 #[test]
+fn academy_marker_is_skipped_only_in_its_product() {
+    let d = tempdir().unwrap();
+    let p = d.path().join("Assets/dtg/Academy");
+    fs::create_dir_all(&p).unwrap();
+    let marker = p.join("AcademyAssetsTest.AP");
+    fs::write(&marker, []).unwrap();
+    for deep in [false, true] {
+        assert!(scan(&p, deep).is_empty());
+    }
+    assert_eq!(fs::read(marker).unwrap().len(), 0);
+    let other = p.with_file_name("Other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("AcademyAssetsTest.AP"), []).unwrap();
+    assert!(has(&scan(&other, true), "AcademyAssetsTest.AP", Unchecked));
+}
+
+#[test]
 fn binary_entities_caps_and_child() {
     use crate::common::serz::{SerzNode, encode_to_vec};
     let d = tempdir().unwrap();
@@ -302,5 +319,36 @@ fn blueprint_profiles_survive_incremental_scan() {
         assert_eq!(filter_items(&rows, Some(Blueprint)).len(), 2);
         assert!(has(&rows, "extra.bin", StructureWarning));
         assert_eq!(filter_items(&rows, None).len(), 3);
+    }
+}
+
+#[test]
+fn unnamed_binary_texture_from_external_model() {
+    use crate::common::serz::{SerzNode::*, encode_to_vec};
+    let d = tempdir().unwrap();
+    let p = d.path().join("Assets/AP/Base");
+    let other = p.with_file_name("Train");
+    fs::create_dir_all(p.join("Textures")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let model = Element {
+        name: "TextureByName".into(),
+        id: 0,
+        version: 1,
+        children: vec![Property {
+            name: String::new(),
+            type_name: "cDeltaString".into(),
+            value: r"textures\[00]logo".into(),
+            alt_encoding: None,
+        }],
+    };
+    fs::write(p.join("logo.GeoPcDx"), encode_to_vec(&model, None).unwrap()).unwrap();
+    fs::write(p.join("Textures/logo.TgPcDx"), "").unwrap();
+    fs::write(
+        other.join("logo.bin"),
+        r"<GeometryID>AP\Base\[00]logo</GeometryID>",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(has(&scan(&p, true), "logo.TgPcDx", External));
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +18,7 @@ use crate::{GeoHardlinkEntryItem, GeoHardlinkGroupItem, GeoHardlinkWindow};
 struct GroupState {
     group: DuplicateGeoGroup,
     checked: bool,
-    linked_paths: Vec<PathBuf>,
+    linked_paths: HashSet<PathBuf>,
 }
 
 struct ControllerState {
@@ -345,6 +346,7 @@ impl GeoHardlinkController {
         {
             let weak = weak.clone();
             let state = Arc::clone(&state);
+            let generation = Arc::clone(&self.scan_generation);
             self.window.on_apply_hardlinks(move || {
                 let Some(ui) = weak.upgrade() else { return };
                 ui.set_is_applying(true);
@@ -363,64 +365,71 @@ impl GeoHardlinkController {
                     return;
                 }
 
-                let sub_plan = GeoHardlinkPlan {
-                    groups: selected_groups,
-                    scanned_files: state_ref(&state)
-                        .last_plan
-                        .as_ref()
-                        .map(|p| p.scanned_files)
-                        .unwrap_or(0),
-                    skipped_cross_volume: 0,
-                    already_linked: 0,
-                    skipped_unreadable: 0,
-                };
-
-                let report = apply_geo_hardlinks(&sub_plan);
-
-                {
-                    let mut st = state_ref(&state);
-                    for rec in &report.records {
-                        if rec.status.is_ok()
-                            && let Some(gs) = st
+                let state = Arc::clone(&state);
+                let weak = weak.clone();
+                let generation = Arc::clone(&generation);
+                let id = generation.load(Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let report = apply_geo_hardlinks(&GeoHardlinkPlan {
+                        groups: selected_groups,
+                        ..Default::default()
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = weak.upgrade() else { return };
+                        ui.set_is_applying(false);
+                        if generation.load(Ordering::SeqCst) != id {
+                            return;
+                        }
+                        {
+                            let mut st = state_ref(&state);
+                            let mut by_path: HashMap<_, _> = st
                                 .all_groups
                                 .iter_mut()
-                                .find(|g| g.group.canonical_path == rec.canonical_path)
-                        {
-                            if !gs.linked_paths.contains(&rec.linked_path) {
-                                gs.linked_paths.push(rec.linked_path.clone());
+                                .map(|gs| {
+                                    (
+                                        &gs.group.canonical_path,
+                                        (&mut gs.linked_paths, &mut gs.checked),
+                                    )
+                                })
+                                .collect();
+                            for rec in report.records {
+                                if rec.status.is_ok()
+                                    && let Some((paths, checked)) =
+                                        by_path.get_mut(&rec.canonical_path)
+                                {
+                                    paths.insert(rec.linked_path);
+                                    **checked = false;
+                                }
                             }
-                            gs.checked = false;
                         }
-                    }
-                }
+                        sync_groups_and_summary(&ui, &state);
+                        sync_entries_and_selection(&ui, &state);
 
-                ui.set_is_applying(false);
-                sync_groups_and_summary(&ui, &state);
-                sync_entries_and_selection(&ui, &state);
-
-                let mut status_msg = if report.failed_count == 0 {
-                    format!(
-                        "{}: {} ({})",
-                        gettext!("Hardlinks created"),
-                        report.linked_count,
-                        format_bytes(report.reclaimed_bytes)
-                    )
-                } else {
-                    format!(
-                        "{}: {} ok, {} errors",
-                        gettext!("Hardlinks completed with errors"),
-                        report.linked_count,
-                        report.failed_count
-                    )
-                };
-                if report.already_linked_count > 0 {
-                    status_msg.push_str(&format!(
-                        "  |  {}: {}",
-                        gettext!("Already hardlinked"),
-                        report.already_linked_count
-                    ));
-                }
-                ui.set_summary_text(status_msg.into());
+                        let mut status_msg = if report.failed_count == 0 {
+                            format!(
+                                "{}: {} ({})",
+                                gettext!("Hardlinks created"),
+                                report.linked_count,
+                                format_bytes(report.reclaimed_bytes)
+                            )
+                        } else {
+                            format!(
+                                "{}: {} ok, {} errors",
+                                gettext!("Hardlinks completed with errors"),
+                                report.linked_count,
+                                report.failed_count
+                            )
+                        };
+                        if report.already_linked_count > 0 {
+                            status_msg.push_str(&format!(
+                                "  |  {}: {}",
+                                gettext!("Already hardlinked"),
+                                report.already_linked_count
+                            ));
+                        }
+                        ui.set_summary_text(status_msg.into());
+                    });
+                });
             });
         }
 
@@ -529,17 +538,15 @@ fn scan_and_sync(
             let Some(ui) = weak.upgrade() else { return };
 
             match plan_result {
-                Ok(plan) => {
+                Ok(mut plan) => {
                     {
                         let mut st = state_ref(&state);
-                        st.all_groups = plan
-                            .groups
-                            .iter()
-                            .cloned()
+                        st.all_groups = std::mem::take(&mut plan.groups)
+                            .into_iter()
                             .map(|group| GroupState {
                                 group,
                                 checked: true,
-                                linked_paths: Vec::new(),
+                                linked_paths: HashSet::new(),
                             })
                             .collect();
                         st.last_plan = Some(plan);
@@ -627,7 +634,7 @@ fn sync_groups_and_summary(ui: &GeoHardlinkWindow, state: &Arc<Mutex<ControllerS
             .group
             .duplicate_paths
             .iter()
-            .filter(|p| gs.linked_paths.contains(p))
+            .filter(|p| gs.linked_paths.contains(*p))
             .count();
         let remaining_duplicates = dup_count.saturating_sub(linked_count);
         let group_savings = gs
@@ -678,7 +685,7 @@ fn sync_groups_and_summary(ui: &GeoHardlinkWindow, state: &Arc<Mutex<ControllerS
                 .group
                 .duplicate_paths
                 .iter()
-                .filter(|p| gs.linked_paths.contains(p))
+                .filter(|p| gs.linked_paths.contains(*p))
                 .count();
             let remaining = gs.group.duplicate_paths.len().saturating_sub(linked_count);
             gs.group.file_size_bytes.saturating_mul(remaining as u64)
@@ -771,7 +778,7 @@ fn sync_entries_and_selection(ui: &GeoHardlinkWindow, state: &Arc<Mutex<Controll
     });
 
     for dup in &gs.group.duplicate_paths {
-        let is_linked = gs.linked_paths.iter().any(|p| p == dup);
+        let is_linked = gs.linked_paths.contains(dup);
         let status = if is_linked {
             gettext!("Hardlinked")
         } else {

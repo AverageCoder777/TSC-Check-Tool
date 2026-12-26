@@ -13,6 +13,18 @@ use zip::ZipArchive;
 use crate::app::settings::ap_index_cache_file;
 use crate::common::fs_utils::{normalize_path, strip_shader_prefix};
 
+// Some add-ons check for this DRM marker. It has no archive contents to index.
+pub(crate) fn is_academy_marker(path: &Path) -> bool {
+    let mut parts = path.iter().rev();
+    ["AcademyAssetsTest.ap", "Academy", "DTG", "Assets"]
+        .iter()
+        .all(|name| {
+            parts
+                .next()
+                .is_some_and(|part| part.eq_ignore_ascii_case(name))
+        })
+}
+
 /// Метаданные одного `.ap`-архива для дискового кэша индекса.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct ApArchiveMeta {
@@ -133,7 +145,8 @@ impl ApArchiveCache {
         if let Ok(entries) = fs::read_dir(product_dir) {
             for entry in entries.flatten() {
                 let archive_path = entry.path();
-                if !archive_path.is_file()
+                if is_academy_marker(&archive_path)
+                    || !archive_path.is_file()
                     || !archive_path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("ap"))

@@ -1021,6 +1021,9 @@ fn audit(
             }
             let p = entry.path();
             let e = ext(p);
+            if e == "ap" && crate::common::archive::is_academy_marker(p) {
+                continue;
+            }
             if deep {
                 inventory.observe(assets_root, p, e == "ap");
             }

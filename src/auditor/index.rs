@@ -61,10 +61,12 @@ pub(super) struct Context<'a> {
 use std::io::{Read, Seek, Write};
 type Entries = HashMap<PathBuf, Entry>;
 const PROFILES: &str = "blueprints-v8.bin";
+// Earlier indexes skipped unnamed SERZ texture entries.
+const INDEX: &str = "index-v2.bin";
 fn save<W: Write + Seek>(w: W, entries: &Shard) -> std::io::Result<W> {
     let mut zip = zip::ZipWriter::new(w);
     zip.start_file(
-        "index.bin",
+        INDEX,
         zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .large_file(true),
@@ -114,7 +116,7 @@ fn legacy(path: &Path) -> Option<Shard> {
 }
 fn restore(path: &Path) -> Option<Shard> {
     let mut zip = zip::ZipArchive::new(fs::File::open(path).ok()?).ok()?;
-    let mut reader = std::io::BufReader::new(zip.by_name("index.bin").ok()?);
+    let mut reader = std::io::BufReader::new(zip.by_name(INDEX).ok()?);
     let mut shard: Shard = bincode::serde::decode_from_std_read(
         &mut reader,
         bincode::config::standard().with_limit::<1073741824>(),
@@ -285,7 +287,12 @@ pub(super) fn load(
     let binary = file.as_deref().and_then(restore);
     let migrate = binary.is_none() && file.is_some();
     let mut shard = binary
-        .or_else(|| file.as_deref().and_then(legacy))
+        .or_else(|| {
+            let mut old = legacy(file.as_deref()?)?;
+            old.entries
+                .retain(|path, _| !matches!(ext(path).as_str(), "geopcdx" | "xsec" | "ap"));
+            Some(old)
+        })
         .unwrap_or_default();
     let mut old = std::mem::take(&mut shard.entries);
     let invalidate = ctx.is_some_and(|c| {

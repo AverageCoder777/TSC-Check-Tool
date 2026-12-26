@@ -144,6 +144,7 @@ export component GeoHardlinkWindow inherits AppWindow {
 
             CheckBox {
                 text: @tr("*.GeoPcDx only");
+                enabled: !is-applying;
                 checked <=> geo-only;
                 toggled => { root.filter-changed(root.geo-only); }
             }

@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, Read};
 use std::path::Path;
 
 /// SHA-256 содержимого уже прочитанных байт в виде hex-строки.
@@ -11,8 +11,10 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Потоковый SHA-256 файла (64 КБ буфер).
 pub(crate) fn sha256_file(path: &Path) -> io::Result<String> {
-    let file = File::open(path)?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    sha256_reader(File::open(path)?)
+}
+
+pub(crate) fn sha256_reader(mut reader: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
 

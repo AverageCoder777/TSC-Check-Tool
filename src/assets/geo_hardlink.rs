@@ -3,12 +3,12 @@ use same_file::Handle;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::common::fs_utils::{modified_millis, normalize_path};
-use crate::common::hash::sha256_file;
+use crate::common::hash::{sha256_file, sha256_reader};
 use crate::common::progress::{ScanProgress, ScanProgressCallback};
 
 #[derive(Clone, Debug)]
@@ -142,6 +142,69 @@ struct FileCandidate {
     modified_ms: Option<u64>,
 }
 
+impl FileCandidate {
+    fn cached_hash<'a>(&self, cache: Option<&'a FileContentCache>) -> Option<&'a str> {
+        cache?.lookup(&self.path, self.size, self.modified_ms?)
+    }
+}
+
+// Для крупных файлов читаем начало только один раз. Совпадение CRC
+// допускает файл к полному SHA-256, но никогда не доказывает равенство.
+fn hash_large_files(
+    mut files: Vec<FileCandidate>,
+    linked: &AtomicUsize,
+    skipped: &AtomicUsize,
+) -> Vec<(String, PathBuf)> {
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let mut unique = HashMap::new();
+    for file in files {
+        match fs::File::open(&file.path).and_then(Handle::from_file) {
+            Ok(handle) => match unique.entry(handle) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(file);
+                }
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    linked.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            Err(_) => {
+                skipped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    if unique.len() < 2 {
+        return Vec::new();
+    }
+    let mut prefixes = HashMap::new();
+    for (handle, file) in unique {
+        let mut prefix = vec![0; 4096];
+        if handle.as_file().read_exact(&mut prefix).is_err() {
+            skipped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        prefixes
+            .entry(crc32fast::hash(&prefix))
+            .or_insert_with(Vec::new)
+            .push((handle, file, prefix));
+    }
+    prefixes
+        .into_values()
+        .filter(|v| v.len() > 1)
+        .flatten()
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .filter_map(|(handle, file, prefix)| {
+            match sha256_reader(prefix.as_slice().chain(handle.as_file())) {
+                Ok(hash) => Some((hash, file.path)),
+                Err(_) => {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 /// Сканирует указанные корневые папки (например, папки рескинов) и находит группы
 /// идентичных по содержимому файлов. Если `extension_filter` задан, учитываются
 /// только файлы этого расширения (например, `GeoPcDx`), иначе — все файлы.
@@ -185,10 +248,14 @@ pub(crate) fn plan_geo_hardlinks_with_cache_and_progress(
         }
     };
 
-    for root in scan_roots {
-        if !root.exists() {
+    let mut roots = scan_roots.to_vec();
+    roots.sort();
+    let mut visited: Vec<&PathBuf> = Vec::new();
+    for root in &roots {
+        if visited.iter().any(|parent| root.starts_with(parent)) || !root.is_dir() {
             continue;
         }
+        visited.push(root);
         collect_loose_files(
             root,
             extension_filter,
@@ -201,116 +268,102 @@ pub(crate) fn plan_geo_hardlinks_with_cache_and_progress(
 
     // Оставляем только файлы с одинаковым размером (и минимум 2 экземпляра).
     // Хэшируем их параллельно: на всём каталоге Assets это основной объём работы.
-    let candidates: Vec<(u64, FileCandidate)> = files_by_size
-        .into_iter()
-        .filter(|(size, candidates)| *size != 0 && candidates.len() >= 2)
-        .flat_map(|(size, candidates)| candidates.into_iter().map(move |c| (size, c)))
-        .collect();
-    let total_candidates = candidates.len();
+    files_by_size.retain(|size, files| *size > 0 && files.len() > 1);
+    let total_candidates: usize = files_by_size.values().map(Vec::len).sum();
     let hashed_count = AtomicUsize::new(0);
-    let last_reported_permille = AtomicUsize::new(0);
+    let skipped = AtomicUsize::new(0);
+    let linked = AtomicUsize::new(0);
+    let advance = |count: usize| {
+        let Some(callback) = &progress else { return };
+        let prev = hashed_count.fetch_add(count, Ordering::Relaxed);
+        let done = prev + count;
+        if done * 1000 / total_candidates > prev * 1000 / total_candidates {
+            callback(ScanProgress {
+                fraction: done as f32 / total_candidates as f32,
+                status: crate::gettext!("Hashing files: {} / {}...", done, total_candidates),
+            });
+        }
+    };
 
-    let total_for_progress = total_candidates.max(1);
-    let hashed: Vec<(u64, String, PathBuf)> = candidates
+    let cross_volume = AtomicUsize::new(0);
+    // Обрабатываем размеры независимо, не храним все хэши Assets до конца скана.
+    let mut groups: Vec<_> = files_by_size
         .into_par_iter()
-        .filter_map(|(size, candidate)| {
-            let result = (|| {
-                let cached =
-                    content_cache
-                        .zip(candidate.modified_ms)
-                        .and_then(|(cache, modified_ms)| {
-                            cache.lookup(&candidate.path, candidate.size, modified_ms)
-                        });
-
-                let hash = match cached {
-                    Some(hash) => hash.to_string(),
-                    // Заблокированный/недоступный файл не должен срывать весь скан
-                    // (особенно при проверке всей папки Assets).
-                    None => compute_file_hash(&candidate.path).ok()?,
-                };
-
-                Some((size, hash, candidate.path))
-            })();
-
-            let done = hashed_count.fetch_add(1, Ordering::Relaxed) + 1;
-            let permille = done.saturating_mul(1000) / total_for_progress;
-            let previous = last_reported_permille.fetch_max(permille, Ordering::Relaxed);
-            if permille > previous
-                && let Some(callback) = &progress
-            {
-                callback(ScanProgress {
-                    fraction: done as f32 / total_for_progress as f32,
-                    status: crate::gettext!("Hashing files: {} / {}...", done, total_candidates),
-                });
+        .flat_map_iter(|(size, files)| {
+            let count = files.len();
+            // При частичном попадании в кэш нужны полные хэши всей группы.
+            let prefilter = size >= 256 * 1024
+                && count <= 64
+                && !files.iter().any(|f| f.cached_hash(content_cache).is_some());
+            let hashed = if prefilter {
+                hash_large_files(files, &linked, &skipped)
+            } else {
+                files
+                    .into_par_iter()
+                    .filter_map(|file| {
+                        let hash = file
+                            .cached_hash(content_cache)
+                            .map(str::to_owned)
+                            .or_else(|| compute_file_hash(&file.path).ok());
+                        if hash.is_none() {
+                            skipped.fetch_add(1, Ordering::Relaxed);
+                        }
+                        advance(1);
+                        Some((hash?, file.path))
+                    })
+                    .collect()
+            };
+            let mut by_hash = HashMap::new();
+            for (hash, path) in hashed {
+                by_hash.entry(hash).or_insert_with(Vec::new).push(path);
             }
-
+            let mut result = Vec::new();
+            for (content_hash, mut paths) in by_hash {
+                if paths.len() < 2 {
+                    continue;
+                }
+                paths.sort_unstable();
+                if !prefilter {
+                    let before = paths.len();
+                    let mut handles = HashSet::new();
+                    paths.retain(|path| match Handle::from_path(path) {
+                        Ok(handle) => handles.insert(handle),
+                        Err(_) => true,
+                    });
+                    linked.fetch_add(before - paths.len(), Ordering::Relaxed);
+                }
+                if paths.len() < 2 {
+                    continue;
+                }
+                let mut volumes = HashMap::new();
+                for path in paths {
+                    volumes
+                        .entry(volume_prefix(&path))
+                        .or_insert_with(Vec::new)
+                        .push(path);
+                }
+                for mut paths in volumes.into_values() {
+                    if paths.len() == 1 {
+                        cross_volume.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    result.push(DuplicateGeoGroup {
+                        canonical_path: paths.remove(0),
+                        duplicate_paths: paths,
+                        file_size_bytes: size,
+                        content_hash: content_hash.clone(),
+                    });
+                }
+            }
+            if prefilter {
+                advance(count);
+            }
             result
         })
         .collect();
-    let skipped_unreadable = total_candidates.saturating_sub(hashed.len());
-
-    let mut files_by_size_and_hash: HashMap<(u64, String), Vec<PathBuf>> = HashMap::new();
-    for (size, hash, path) in hashed {
-        files_by_size_and_hash
-            .entry((size, hash))
-            .or_default()
-            .push(path);
-    }
-
-    let mut groups = Vec::new();
-    let mut skipped_cross_volume = 0usize;
-    let mut already_linked = 0usize;
-
-    for ((file_size_bytes, content_hash), mut paths) in files_by_size_and_hash {
-        if paths.len() < 2 {
-            continue;
-        }
-
-        // Детерминированный порядок: первый путь становится эталоном.
-        paths.sort();
-
-        // Схлопываем пути, которые уже указывают на один и тот же физический
-        // файл. Жёсткие ссылки всегда имеют одинаковый размер и хэш, поэтому
-        // после успешной хардлинковки при повторном сканировании они снова
-        // попали бы в одну группу. Без этой проверки программа продолжала бы
-        // показывать уже слинкованные файлы как дубликаты.
-        let mut seen_handles: HashSet<Handle> = HashSet::with_capacity(paths.len());
-        let mut distinct: Vec<PathBuf> = Vec::with_capacity(paths.len());
-        for path in paths {
-            if let Ok(handle) = Handle::from_path(&path)
-                && !seen_handles.insert(handle)
-            {
-                already_linked += 1;
-                continue;
-            }
-            distinct.push(path);
-        }
-
-        if distinct.len() < 2 {
-            continue;
-        }
-
-        distinct.sort();
-        let canonical_path = distinct.remove(0);
-
-        let mut valid_duplicates = Vec::new();
-        for dup in distinct {
-            if same_windows_volume(&canonical_path, &dup) {
-                valid_duplicates.push(dup);
-            } else {
-                skipped_cross_volume += 1;
-            }
-        }
-
-        if !valid_duplicates.is_empty() {
-            groups.push(DuplicateGeoGroup {
-                canonical_path,
-                duplicate_paths: valid_duplicates,
-                file_size_bytes,
-                content_hash,
-            });
-        }
-    }
+    let skipped_unreadable = skipped.into_inner();
+    let already_linked = linked.into_inner();
+    let skipped_cross_volume = cross_volume.into_inner();
 
     // Сначала самые «тяжёлые» по экономии места группы.
     groups.sort_by(|a, b| {
@@ -337,8 +390,12 @@ pub fn apply_geo_hardlinks(plan: &GeoHardlinkPlan) -> GeoHardlinkApplyReport {
     let mut report = GeoHardlinkApplyReport::default();
 
     for group in &plan.groups {
+        let source = verified_file(&group.canonical_path, group);
         for dup_path in &group.duplicate_paths {
-            let res = replace_with_hardlink(&group.canonical_path, dup_path);
+            let res = match &source {
+                Ok(handle) => replace_with_hardlink(group, handle, dup_path),
+                Err(err) => Err(io::Error::other(err.to_string())),
+            };
             let status = match res {
                 Ok(HardlinkOutcome::Linked) => {
                     report.linked_count += 1;
@@ -368,32 +425,48 @@ pub fn apply_geo_hardlinks(plan: &GeoHardlinkPlan) -> GeoHardlinkApplyReport {
     report
 }
 
+// План может устареть, даже если длина и время изменения совпадают.
+fn verified_file(path: &Path, group: &DuplicateGeoGroup) -> io::Result<Handle> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_DELETE: допускаем rename, запрещаем запись.
+        options.share_mode(1 | 4);
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() != group.file_size_bytes {
+        return Err(io::Error::other(format!(
+            "File changed since scan: {}",
+            path.display()
+        )));
+    }
+    let handle = Handle::from_file(options.open(path)?)?;
+    if sha256_reader(handle.as_file())? != group.content_hash {
+        return Err(io::Error::other(format!(
+            "File changed since scan: {}",
+            path.display()
+        )));
+    }
+    Ok(handle)
+}
+
 /// Заменяет `duplicate` жёсткой ссылкой на `canonical`.
 ///
 /// Сначала ссылка создаётся под временным именем в каталоге дубликата, и только
 /// после этого атомарно переименовывается поверх оригинала. Если создание
 /// ссылки не удалось, исходный файл остаётся на месте.
-fn replace_with_hardlink(canonical: &Path, duplicate: &Path) -> io::Result<HardlinkOutcome> {
-    if canonical == duplicate {
+fn replace_with_hardlink(
+    group: &DuplicateGeoGroup,
+    source: &Handle,
+    duplicate: &Path,
+) -> io::Result<HardlinkOutcome> {
+    let canonical = &group.canonical_path;
+    if Handle::from_path(duplicate)? == *source {
         return Ok(HardlinkOutcome::AlreadyLinked);
     }
-
-    if !canonical.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("source file does not exist: {}", canonical.display()),
-        ));
-    }
-    if !duplicate.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("duplicate file does not exist: {}", duplicate.display()),
-        ));
-    }
-
-    if same_file::is_same_file(canonical, duplicate)? {
-        return Ok(HardlinkOutcome::AlreadyLinked);
-    }
+    let target = verified_file(duplicate, group)?;
 
     if !same_windows_volume(canonical, duplicate) {
         return Err(io::Error::other(crate::gettext!(
@@ -405,31 +478,32 @@ fn replace_with_hardlink(canonical: &Path, duplicate: &Path) -> io::Result<Hardl
         io::Error::other(crate::gettext!("duplicate path has no parent directory"))
     })?;
 
-    // На Windows атрибут read-only запрещает замену файла.
-    make_writable(duplicate)?;
-
     let temp_path = temporary_link_path(parent, duplicate);
     fs::hard_link(canonical, &temp_path)?;
-
-    // На Windows `rename` использует MoveFileEx(MOVEFILE_REPLACE_EXISTING) и
-    // заменяет существующий файл. При ошибке временная ссылка удаляется, а
-    // оригинальный дубликат остаётся нетронутым.
-    if let Err(err) = fs::rename(&temp_path, duplicate) {
+    let replace = || -> io::Result<()> {
+        if Handle::from_path(&temp_path)? != *source || Handle::from_path(duplicate)? != target {
+            return Err(io::Error::other("File changed during verification"));
+        }
+        #[cfg(windows)]
+        let original = target.as_file().metadata()?.permissions();
+        #[cfg(windows)]
+        if original.readonly() {
+            let mut writable = original.clone();
+            writable.set_readonly(false);
+            fs::set_permissions(duplicate, writable)?;
+        }
+        let result = fs::rename(&temp_path, duplicate);
+        #[cfg(windows)]
+        if result.is_err() && original.readonly() {
+            let _ = fs::set_permissions(duplicate, original);
+        }
+        result
+    };
+    if let Err(err) = replace() {
         let _ = fs::remove_file(&temp_path);
         return Err(err);
     }
-
     Ok(HardlinkOutcome::Linked)
-}
-
-fn make_writable(path: &Path) -> io::Result<()> {
-    let metadata = fs::metadata(path)?;
-    let mut permissions = metadata.permissions();
-    if permissions.readonly() {
-        permissions.set_readonly(false);
-        fs::set_permissions(path, permissions)?;
-    }
-    Ok(())
 }
 
 static TEMP_LINK_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -494,6 +568,9 @@ fn collect_loose_files(
             if *scanned_files % 256 == 0 {
                 on_progress(*scanned_files);
             }
+            if len == 0 {
+                continue;
+            }
             out.entry(len).or_default().push(FileCandidate {
                 path,
                 size: len,
@@ -506,20 +583,13 @@ fn collect_loose_files(
 
 /// Проверяет, что два пути находятся на одном диске/томе Windows (например, оба на `C:` или `D:`).
 fn same_windows_volume(a: &Path, b: &Path) -> bool {
-    let prefix_a = a.components().find_map(|c| match c {
-        Component::Prefix(p) => Some(normalize_prefix(p.kind())),
-        _ => None,
-    });
-    let prefix_b = b.components().find_map(|c| match c {
-        Component::Prefix(p) => Some(normalize_prefix(p.kind())),
-        _ => None,
-    });
+    volume_prefix(a) == volume_prefix(b)
+}
 
-    match (prefix_a, prefix_b) {
-        (Some(pa), Some(pb)) => pa == pb,
-        // Относительные пути без явного префикса диска считаем совместимыми.
-        (None, None) => true,
-        _ => false,
+fn volume_prefix(path: &Path) -> Option<String> {
+    match path.components().next() {
+        Some(Component::Prefix(p)) => Some(normalize_prefix(p.kind())),
+        _ => None,
     }
 }
 
@@ -558,6 +628,81 @@ mod tests {
         write_geo(&a, &content);
         write_geo(&b, &content);
         (a, b, content)
+    }
+
+    #[test]
+    #[ignore = "synthetic I/O benchmark, writes 128 MiB"]
+    fn benchmark_distinct_large_prefixes() {
+        use std::time::Instant;
+        let dir = tempdir().unwrap();
+        let paths: Vec<_> = (0..64)
+            .map(|i| {
+                let path = dir.path().join(i.to_string());
+                write_geo(&path, &vec![i; 2 * 1024 * 1024]);
+                path
+            })
+            .collect();
+        let roots = [dir.path().to_owned()];
+        let _ = plan_geo_hardlinks(&roots, None).unwrap();
+        for _ in 0..3 {
+            let start = Instant::now();
+            paths.par_iter().for_each(|path| {
+                std::hint::black_box(compute_file_hash(path).unwrap());
+            });
+            let full = start.elapsed();
+            let start = Instant::now();
+            let plan = plan_geo_hardlinks(&roots, None).unwrap();
+            let filtered = start.elapsed();
+            assert_eq!(plan.scanned_files, 64);
+            assert_eq!(plan.skipped_unreadable, 0);
+            assert!(plan.groups.is_empty());
+            eprintln!("full SHA-256: {full:?}, filtered scan: {filtered:?}");
+        }
+    }
+
+    #[test]
+    fn stale_plan_preserves_changed_files() {
+        for change_source in [true, false] {
+            let dir = tempdir().unwrap();
+            let (a, b, mut data) = create_duplicate_pair(dir.path());
+            let plan = plan_geo_hardlinks(&[dir.path().to_owned()], None).unwrap();
+            data[100] ^= 1;
+            let changed = if change_source { &a } else { &b };
+            fs::write(changed, &data).unwrap();
+            let report = apply_geo_hardlinks(&plan);
+            assert_eq!(report.failed_count, 1);
+            assert!(!same_file::is_same_file(&a, &b).unwrap());
+            assert_eq!(fs::read(changed).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn large_files_require_full_match_and_support_partial_cache() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let a = root.join("a");
+        let b = root.join("nested/b");
+        let mut data = vec![42; 512 * 1024];
+        write_geo(&a, &data);
+        write_geo(&b, &data);
+        fs::hard_link(&a, root.join("alias")).unwrap();
+        data[500000] ^= 1;
+        write_geo(&root.join("same_prefix"), &data);
+        data[0] ^= 1;
+        write_geo(&root.join("different_prefix"), &data);
+        let mut cache = FileContentCache::default();
+        cache.insert_current(&a, compute_file_hash(&a).unwrap());
+        for cache in [None, Some(&cache)] {
+            let plan =
+                plan_geo_hardlinks_with_cache(&[root.to_owned(), root.join("nested")], None, cache)
+                    .unwrap();
+            assert_eq!(plan.scanned_files, 5);
+            assert_eq!(plan.total_duplicates(), 1);
+            assert_eq!(plan.already_linked, 1);
+            assert_eq!(plan.skipped_unreadable, 0);
+            assert_eq!(plan.groups[0].duplicate_paths, vec![b.clone()]);
+            assert_eq!(plan.groups[0].content_hash, compute_file_hash(&a).unwrap());
+        }
     }
 
     #[test]
