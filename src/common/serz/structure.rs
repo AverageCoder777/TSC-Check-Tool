@@ -6,10 +6,7 @@ use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 mod xsd;
 
 pub(crate) fn associate(xml: &mut String) {
-    let dir = std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("TSC_Check_Tool/schema-v1");
+    let dir = crate::app::settings::app_data_dir().join("schema-v1");
     if let Err(e) = xsd::associate(xml, &dir) {
         eprintln!("Cannot install TSC XML schema: {e}");
     }

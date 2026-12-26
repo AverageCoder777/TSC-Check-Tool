@@ -61,12 +61,45 @@ impl AppConfig {
     }
 }
 
-/// Папка данных приложения: `%APPDATA%\TSC Check Tool`,
-/// либо `./TSC Check Tool`, если переменная APPDATA недоступна.
+const DATA_FOLDER: &str = "TSC Check Tool";
+
+/// Единый корень настроек, журналов и кэшей.
 pub(crate) fn app_data_dir() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map(|app_data| PathBuf::from(app_data).join("TSC Check Tool"))
-        .unwrap_or_else(|| PathBuf::from("TSC Check Tool"))
+    ["LOCALAPPDATA", "APPDATA"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .find(|path| path.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+        .join(DATA_FOLDER)
+}
+
+pub(crate) fn migrate_data() {
+    let root = app_data_dir();
+    for (variable, name) in [("APPDATA", DATA_FOLDER), ("LOCALAPPDATA", "TSC_Check_Tool")] {
+        let Some(base) = std::env::var_os(variable).map(PathBuf::from) else {
+            continue;
+        };
+        let old = base.join(name);
+        if base.is_absolute() && old != root && old.is_dir() {
+            if let Err(error) = move_legacy_data(&old, &root) {
+                eprintln!("Cannot migrate {}: {error}", old.display());
+            }
+        }
+    }
+}
+
+fn move_legacy_data(old: &Path, root: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(root)?;
+    for entry in fs::read_dir(old)? {
+        let entry = entry?;
+        let target = root.join(entry.file_name());
+        // Never replace settings or logs created by a newer installation.
+        if !target.try_exists()? {
+            fs::rename(entry.path(), target)?;
+        }
+    }
+    fs::remove_dir(old)
 }
 
 /// Путь к единому конфигурационному файлу.
@@ -86,10 +119,7 @@ pub(crate) fn route_icons_dir() -> PathBuf {
 
 /// Готовые миниатюры локальны для компьютера, их не нужно синхронизировать.
 pub(crate) fn route_thumbnails_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|dir| PathBuf::from(dir).join("TSC Check Tool"))
-        .unwrap_or_else(app_data_dir)
-        .join("route-thumbnails")
+    app_data_dir().join("route-thumbnails")
 }
 
 pub(crate) fn load_config() -> AppConfig {

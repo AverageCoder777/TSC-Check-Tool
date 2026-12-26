@@ -515,6 +515,7 @@ impl Default for AuditorState {
 fn main() {
     #[cfg(windows)]
     common::windows::attach_parent_console();
+    app::settings::migrate_data();
     handle_cli_args();
     let (log_tx, log_rx) = mpsc::channel::<app::LogEntry>();
     let log_path = app::settings::log_file();

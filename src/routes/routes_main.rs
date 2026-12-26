@@ -16,7 +16,8 @@ use crate::common::domain::{
 };
 use crate::common::translit::decode_xml_text;
 
-const ICON_SCAN_VERSION: u8 = 6;
+// Older snapshots contain absolute icon paths under Roaming.
+const ICON_SCAN_VERSION: u8 = 7;
 
 // Safe from archive bomb or similar
 const MAX_ARCHIVE_COMPRESSION_RATIO: u64 = 200;

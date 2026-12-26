@@ -88,8 +88,8 @@ fn extracts_geo_textures_strict() {
 
 #[test]
 fn resolves_provider_geometry_without_duplication() {
-    let temp = std::env::temp_dir().join("tsc_audit_test");
-    let assets = temp.join("Assets");
+    let temp = tempfile::tempdir().unwrap();
+    let assets = temp.path().join("Assets");
     let provider = assets.join("RWAustria_2");
     let source_dir = assets
         .join("RWAustria_2")
@@ -147,8 +147,8 @@ fn detects_collision_geometry() {
 
 #[test]
 fn script_candidates_prefer_out_then_lua() {
-    let temp = std::env::temp_dir().join("tsc_script_candidate_test");
-    let assets = temp.join("Assets");
+    let temp = tempfile::tempdir().unwrap();
+    let assets = temp.path().join("Assets");
     let dir = assets.join("Kuju").join("RailSimulator");
     std::fs::create_dir_all(&dir).unwrap();
     let cands = candidate_paths(

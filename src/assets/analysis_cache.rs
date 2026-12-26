@@ -116,13 +116,24 @@ impl AnalysisCache {
 
     pub(crate) fn load(route_path: &Path) -> Self {
         let path = cache_path(route_path);
-        let Ok(data) = fs::read(&path) else {
-            return Self::empty();
+        let legacy = route_path.join(ANALYSIS_CACHE_FILE_NAME);
+        let (data, migrate) = match fs::read(&path) {
+            Ok(data) => (data, false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Ok(data) = fs::read(&legacy) else {
+                    return Self::empty();
+                };
+                (data, true)
+            }
+            Err(_) => return Self::empty(),
         };
         let Ok(cache) = serde_json::from_slice::<StoredCache>(&data) else {
             return Self::empty();
         };
         if cache.version != CACHE_VERSION {
+            if migrate && cache.version < CACHE_VERSION {
+                let _ = fs::remove_file(legacy);
+            }
             return Self::empty();
         }
         let mut files = HashMap::with_capacity(cache.files.len());
@@ -143,7 +154,11 @@ impl AnalysisCache {
                 },
             );
         }
-        Self { files }
+        let result = Self { files };
+        if migrate && result.save(route_path).is_ok() {
+            let _ = fs::remove_file(legacy);
+        }
+        result
     }
 
     pub(crate) fn get(&self, name: &str, stamp: FileStamp) -> Option<&CachedFile> {
@@ -198,7 +213,9 @@ impl AnalysisCache {
             files,
         };
 
-        let temporary = tempfile::NamedTempFile::new_in(route_path)
+        let dir = path.parent().expect("analysis cache directory");
+        let temporary = fs::create_dir_all(dir)
+            .and_then(|_| tempfile::NamedTempFile::new_in(dir))
             .map_err(|error| crate::gettext!("Failed to write analysis cache: {}", error))?;
         {
             let mut writer = BufWriter::new(temporary.as_file());
@@ -217,7 +234,13 @@ impl AnalysisCache {
 }
 
 pub(crate) fn cache_path(route_path: &Path) -> PathBuf {
-    route_path.join(ANALYSIS_CACHE_FILE_NAME)
+    let absolute = std::path::absolute(route_path).unwrap_or_else(|_| route_path.to_owned());
+    #[cfg(windows)]
+    let absolute = PathBuf::from(absolute.to_string_lossy().to_lowercase());
+    let key = crate::common::hash::sha256_hex(absolute.as_os_str().as_encoded_bytes());
+    crate::app::settings::app_data_dir()
+        .join("analysis")
+        .join(format!("{key}.json"))
 }
 
 #[derive(Deserialize)]

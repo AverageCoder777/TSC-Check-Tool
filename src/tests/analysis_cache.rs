@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn migrates_legacy_cache_and_separates_game_installations() {
+    let temp = tempfile::tempdir().unwrap();
+    let route = temp.path().join("first/Routes/abc");
+    fs::create_dir_all(&route).unwrap();
+    let old = route.join(ANALYSIS_CACHE_FILE_NAME);
+    fs::write(&old, br#"{"version":5,"assets":[],"files":{}}"#).unwrap();
+    AnalysisCache::load(&route);
+    let new = cache_path(&route);
+    assert!(new.is_file() && !old.exists());
+    assert!(new.starts_with(crate::app::settings::app_data_dir()));
+    assert_ne!(new, cache_path(&temp.path().join("second/Routes/abc")));
+}
+
 fn file_with_uses(stamp: FileStamp, uses: &[(&str, u32)]) -> CachedFile {
     CachedFile {
         stamp,
@@ -100,6 +114,7 @@ fn ignores_cache_of_changed_file() {
 fn ignores_damaged_cache() {
     let temp = tempfile::tempdir().unwrap();
     let route = temp.path();
+    fs::create_dir_all(cache_path(route).parent().unwrap()).unwrap();
     std::fs::write(cache_path(route), b"{ this is not json").unwrap();
 
     let cache = AnalysisCache::load(route);
@@ -121,6 +136,7 @@ fn ignores_damaged_cache() {
 fn ignores_cache_of_other_version() {
     let temp = tempfile::tempdir().unwrap();
     let route = temp.path();
+    fs::create_dir_all(cache_path(route).parent().unwrap()).unwrap();
     std::fs::write(
         cache_path(route),
         br#"{"version":1,"assets":[],"files":{}}"#,

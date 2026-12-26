@@ -206,7 +206,9 @@ pub fn open_dependency_graph_in_browser(
     missing_refs: &[PathBuf],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let html = build_html(selected_path, inbound_refs, outbound_refs, missing_refs);
-    let out_path = std::env::temp_dir().join(GRAPH_HTML_NAME);
+    let dir = crate::app::settings::app_data_dir();
+    std::fs::create_dir_all(&dir)?;
+    let out_path = dir.join(GRAPH_HTML_NAME);
     std::fs::write(&out_path, html)?;
     open::that(&out_path)?;
     Ok(())
@@ -414,7 +416,9 @@ pub fn generate_full_directory_graph(
         dead_count,
         missing_count,
     );
-    let out_path = std::env::temp_dir().join(FULL_GRAPH_HTML_NAME);
+    let dir = crate::app::settings::app_data_dir();
+    std::fs::create_dir_all(&dir)?;
+    let out_path = dir.join(FULL_GRAPH_HTML_NAME);
     std::fs::write(&out_path, html)?;
     open::that(&out_path)?;
     Ok(())

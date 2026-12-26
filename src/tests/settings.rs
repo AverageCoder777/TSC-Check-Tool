@@ -2,6 +2,31 @@ use super::append_asset_replacement_log;
 use std::fs;
 
 #[test]
+fn consolidates_legacy_folders_without_overwriting_local_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let local = temp.path().join("local");
+    let roaming = temp.path().join("roaming");
+    fs::create_dir_all(local.join("route-thumbnails")).unwrap();
+    fs::create_dir_all(roaming.join("route-icons")).unwrap();
+    fs::write(roaming.join("config.json"), "original").unwrap();
+    super::move_legacy_data(&roaming, &local).unwrap();
+    assert!(!roaming.exists());
+    assert!(local.join("route-icons").is_dir());
+    assert!(local.join("route-thumbnails").is_dir());
+    fs::create_dir(&roaming).unwrap();
+    fs::write(roaming.join("config.json"), "other").unwrap();
+    assert!(super::move_legacy_data(&roaming, &local).is_err());
+    assert_eq!(
+        fs::read_to_string(local.join("config.json")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(roaming.join("config.json")).unwrap(),
+        "other"
+    );
+}
+
+#[test]
 fn appends_replacement_records_as_json_lines() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("logs").join("replacement_log.jsonl");
