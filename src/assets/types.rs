@@ -99,10 +99,14 @@ pub fn classify_route_asset_type(asset: &str, uses: &[AssetUse]) -> RouteAssetTy
 }
 
 pub fn is_protected_network_asset(path: &str, uses: &[AssetUse]) -> bool {
-    if uses
-        .iter()
-        .any(|usage| usage.source_file.is_protected_pathway())
-    {
+    if uses.iter().any(|usage| {
+        let path = &usage.source_file_search;
+        usage.kind.is_vehicle()
+            || usage.source_file.is_network_file()
+            || path.contains("tracks.bin")
+            || path.contains("trackrules")
+            || path.contains("junctions")
+    }) {
         return true;
     }
 

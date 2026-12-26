@@ -885,10 +885,8 @@ msgstr ""
 
 #: .\target\i18n_src\app\app_controller.rs:657
 #, rust-format
-msgid ""
-"Replacement completed. Missing assets remaining: {0}; assets with umlauts: "
-"{1}."
-msgstr ""
+msgid "Replacement completed. Missing assets remaining: {}."
+msgstr "Ersetzung abgeschlossen. Noch fehlende Objekte: {}."
 
 #: .\target\i18n_src\app\app_controller.rs:686
 msgid "Failed to obtain scanning routes result"
@@ -1984,3 +1982,39 @@ msgstr "Geometrie wiederherstellen?"
 
 msgid "Replace {} with {} and open it for editing? The current file will be backed up as .bak. Closing the editor will not undo this replacement."
 msgstr "{} durch {} ersetzen und zum Bearbeiten öffnen? Die aktuelle Datei wird als .bak gesichert. Schließen des Editors macht den Austausch nicht rückgängig."
+
+msgid "Replacement cancelled. Changes rolled back. Error in {}: {}"
+msgstr "Änderungen rückgängig gemacht. Fehler in {}: {}"
+
+msgid "Select a different replacement asset."
+msgstr "Wählen Sie ein anderes Ersatzobjekt."
+
+msgid "A loose file overrides this archive entry. Select the file directly: {}"
+msgstr "Eine lokale Datei hat Vorrang vor dem Archiveintrag. Wählen Sie diese Datei direkt aus: {}"
+
+msgid "Expected a SERZ blueprint in the selected asset"
+msgstr "Kein gültiger SERZ-Blueprint in der gewählten Datei"
+
+msgid "Checking replacement asset"
+msgstr "Ersatzobjekt prüfen"
+
+msgid "Preparing and verifying files"
+msgstr "Dateien vorbereiten und prüfen"
+
+msgid "Checking RouteProperties.xml"
+msgstr "RouteProperties.xml prüfen"
+
+msgid "Saving files"
+msgstr "Dateien speichern"
+
+msgid "Restoring originals"
+msgstr "Originale wiederherstellen"
+
+msgid "Replacement complete"
+msgstr "Ersetzung abgeschlossen"
+
+msgid "Prepared {0}/{1}   ·   Saved {2}/{1}   ·   References {3}/{4}   ·   Backups {5}"
+msgstr "Bereit {0}/{1}   ·   Gespeichert {2}/{1}   ·   Verweise {3}/{4}   ·   Kopien {5}"
+
+msgid "Added {} to RouteProperties.xml"
+msgstr "{} in RouteProperties.xml hinzugefügt"

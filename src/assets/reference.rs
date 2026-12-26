@@ -203,24 +203,16 @@ pub(crate) fn build_asset_reference(
 }
 
 pub(crate) fn extract_asset_references_with_locations(xml: &str) -> Vec<AssetReference> {
-    let haystack = xml.as_bytes();
+    // Mask non-markup regions byte-for-byte to keep edit offsets in the original XML.
+    static IGNORED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?s)<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>").unwrap()
+    });
+    let masked = IGNORED.replace_all(xml, |c: &regex::Captures<'_>| " ".repeat(c[0].len()));
+    let haystack = masked.as_bytes();
     let blocks = absolute_blueprint_blocks(haystack);
     let mut references: Vec<(usize, AssetReference)> = Vec::with_capacity(blocks.len());
     let mut covered: Vec<Range<usize>> = Vec::with_capacity(blocks.len());
-    let mut context_cursor = 0usize;
-    let mut vehicle_ctx: Option<usize> = None;
-    let mut scenery_ctx: Option<usize> = None;
-    let mut loft_ctx: Option<usize> = None;
-
     for (open_at, block_end, content_start, content_end) in blocks {
-        update_context_state(
-            xml,
-            &mut context_cursor,
-            open_at,
-            &mut vehicle_ctx,
-            &mut scenery_ctx,
-            &mut loft_ctx,
-        );
         covered.push(open_at..block_end);
         let Some((provider_range, _)) =
             find_tagged_value(haystack, "Provider", content_start, content_end)
@@ -244,17 +236,12 @@ pub(crate) fn extract_asset_references_with_locations(xml: &str) -> Vec<AssetRef
             provider_range,
             product_range,
             blueprint_range,
-            kind_from_context_state(vehicle_ctx, scenery_ctx, loft_ctx),
+            AssetKind::Other,
         ) else {
             continue;
         };
         references.push((open_at, reference));
     }
-    context_cursor = 0;
-    vehicle_ctx = None;
-    scenery_ctx = None;
-    loft_ctx = None;
-
     let mut covered_index = 0usize;
     let mut cursor = 0usize;
     let mut needs_sort = false;
@@ -273,14 +260,6 @@ pub(crate) fn extract_asset_references_with_locations(xml: &str) -> Vec<AssetRef
             continue;
         };
         cursor = end;
-        update_context_state(
-            xml,
-            &mut context_cursor,
-            position,
-            &mut vehicle_ctx,
-            &mut scenery_ctx,
-            &mut loft_ctx,
-        );
         let Some(reference) = build_asset_reference(
             &xml[provider_range.clone()],
             &xml[product_range.clone()],
@@ -288,7 +267,7 @@ pub(crate) fn extract_asset_references_with_locations(xml: &str) -> Vec<AssetRef
             provider_range,
             product_range,
             blueprint_range,
-            kind_from_context_state(vehicle_ctx, scenery_ctx, loft_ctx),
+            AssetKind::Other,
         ) else {
             continue;
         };
@@ -299,10 +278,32 @@ pub(crate) fn extract_asset_references_with_locations(xml: &str) -> Vec<AssetRef
     if needs_sort {
         references.sort_by_key(|(position, _)| *position);
     }
-    references
-        .into_iter()
-        .map(|(_, reference)| reference)
-        .collect()
+    static CONTEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"<(/?)(iRailVehicleBlueprint|SceneryRenderBlueprint|RenderBlueprint)(?:\s[^>]*)?/?>",
+        )
+        .unwrap()
+    });
+    let mut tags = CONTEXT.captures_iter(&masked).peekable();
+    let mut stack = Vec::new();
+    for (pos, reference) in &mut references {
+        while let Some(tag) = tags.next_if(|t| t.get(0).unwrap().start() < *pos) {
+            if tag[0].ends_with("/>") {
+                continue;
+            }
+            if &tag[1] == "/" {
+                stack.pop();
+                continue;
+            }
+            stack.push(match &tag[2] {
+                "iRailVehicleBlueprint" => AssetKind::Vehicle,
+                "SceneryRenderBlueprint" => AssetKind::Scenery,
+                _ => AssetKind::Loft,
+            });
+        }
+        reference.kind = stack.last().copied().unwrap_or(AssetKind::Other);
+    }
+    references.into_iter().map(|(_, r)| r).collect()
 }
 
 pub(crate) fn match_bare_blueprint(haystack: &[u8], start: usize) -> Option<BlueprintRanges> {
@@ -332,51 +333,4 @@ pub(crate) fn route_tile_label(route_path: &Path, source_file: &RouteFile) -> St
     source_file
         .route_name(route_path)
         .unwrap_or_else(|| source_file.file_name())
-}
-
-fn update_context_state(
-    xml: &str,
-    cursor: &mut usize,
-    pos: usize,
-    vehicle: &mut Option<usize>,
-    scenery: &mut Option<usize>,
-    loft: &mut Option<usize>,
-) {
-    if pos <= *cursor {
-        return;
-    }
-    let end = pos.min(xml.len());
-    let slice = &xml[*cursor..end];
-    if let Some(index) = slice.rfind("<iRailVehicleBlueprint") {
-        *vehicle = Some(*cursor + index);
-    }
-    if let Some(index) = slice.rfind("<SceneryRenderBlueprint") {
-        *scenery = Some(*cursor + index);
-    }
-    if let Some(index) = slice.rfind("<RenderBlueprint") {
-        *loft = Some(*cursor + index);
-    }
-    *cursor = end;
-}
-
-fn kind_from_context_state(
-    vehicle: Option<usize>,
-    scenery: Option<usize>,
-    loft: Option<usize>,
-) -> AssetKind {
-    let mut best: Option<(usize, AssetKind)> = None;
-    if let Some(index) = vehicle {
-        best = Some((index, AssetKind::Vehicle));
-    }
-    if let Some(index) = scenery
-        && best.is_none_or(|(current, _)| index > current)
-    {
-        best = Some((index, AssetKind::Scenery));
-    }
-    if let Some(index) = loft
-        && best.is_none_or(|(current, _)| index > current)
-    {
-        best = Some((index, AssetKind::Loft));
-    }
-    best.map_or(AssetKind::Other, |(_, kind)| kind)
 }

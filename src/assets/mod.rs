@@ -4,6 +4,9 @@ mod analysis_cache;
 mod checker;
 mod fuzzy;
 mod reference;
+mod preload;
+mod replacement_progress;
+pub(crate) use replacement_progress::*;
 mod replacement;
 mod resolver;
 mod scanner;
@@ -34,4 +37,4 @@ pub(crate) use xml_reference::*;
 
 #[cfg(test)]
 #[path = "../tests/assets.rs"]
-mod tests;
+pub(crate) mod tests;

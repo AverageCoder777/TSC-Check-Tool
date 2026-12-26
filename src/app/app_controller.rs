@@ -14,7 +14,7 @@ use crate::app::settings::{
 use crate::assets::inventory_ui::InventorySort;
 use crate::common::domain::{
     AssetReplacementLogEntry, AssetReplacementLogUse, AssetReplacementReport, CheckResult,
-    IncompleteRouteFolder, MissingAsset, ReferencedAsset, Route, RouteScanOutcome, UmlautAsset,
+    IncompleteRouteFolder, MissingAsset, ReferencedAsset, Route, RouteScanOutcome,
 };
 use crate::common::fs_utils::clean_rw_path;
 use crate::common::progress::ScanProgress;
@@ -31,19 +31,12 @@ enum CheckMessage {
 pub(crate) struct AssetInventoryWindowState {
     open: bool,
     pub(crate) search: String,
-    show_umlauts: bool,
-    show_tiles: bool,
-    scanning_umlauts: bool,
-    error: Option<String>,
     pub(crate) assets: Arc<Vec<ReferencedAsset>>,
-    umlaut_assets: Vec<UmlautAsset>,
     pub(crate) sort: InventorySort,
     pub(crate) filtered_indices: Vec<usize>,
     pub(crate) view_revision: u64,
     pub(crate) umlaut_filter: bool,
 }
-
-type InventoryScanOutcome = (Vec<UmlautAsset>, Vec<String>);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LogLevel {
@@ -95,6 +88,7 @@ pub(crate) struct CheckerApp {
     check: Option<Receiver<CheckMessage>>,
     pub(crate) asset_replacement:
         Option<Receiver<(String, Result<AssetReplacementReport, String>)>>,
+    pub(crate) replacement_progress: Arc<Mutex<crate::assets::ReplacementStatus>>,
     pub(crate) asset_replacement_queue: VecDeque<(MissingAsset, PathBuf, String)>,
     asset_replacement_feedback: Option<Result<String, String>>,
     pub(crate) route_thumbnails_enabled: bool,
@@ -104,7 +98,6 @@ pub(crate) struct CheckerApp {
     pub(crate) locoswap_path: String,
     pub(crate) language: String,
     pub(crate) asset_inventory_state: Arc<Mutex<AssetInventoryWindowState>>,
-    inventory_scan: Option<Receiver<Result<InventoryScanOutcome, String>>>,
     pub(crate) missing_assets_shown: bool,
     pub(crate) route_properties_warnings_shown: bool,
     pub(crate) inventory_refresh_pending: bool,
@@ -178,6 +171,7 @@ impl Default for CheckerApp {
             route_scan: None,
             check: None,
             asset_replacement: None,
+            replacement_progress: Default::default(),
             asset_replacement_queue: VecDeque::new(),
             asset_replacement_feedback: None,
             route_thumbnails_enabled: config.route_thumbnails_enabled,
@@ -191,7 +185,6 @@ impl Default for CheckerApp {
                 .unwrap_or_default(),
             language: config.language,
             asset_inventory_state: Arc::new(Mutex::new(AssetInventoryWindowState::default())),
-            inventory_scan: None,
             missing_assets_shown: false,
             route_properties_warnings_shown: false,
             inventory_refresh_pending: false,
@@ -274,12 +267,8 @@ impl CheckerApp {
         let window_error = match self.asset_inventory_state.lock() {
             Ok(mut state) => {
                 state.assets = result.asset_inventory.clone();
-                state.umlaut_assets = result.umlaut_assets.clone();
                 state.search.clear();
                 state.umlaut_filter = false;
-                state.show_umlauts = false;
-                state.show_tiles = true;
-                state.error = None;
                 state.open = true;
                 None
             }
@@ -314,6 +303,9 @@ impl CheckerApp {
         let assets_path = self.clean_rw_path().join("Assets");
         let (tx, rx) = mpsc::channel();
         self.asset_replacement = Some(rx);
+        self.replacement_progress = Default::default();
+        let latest = self.replacement_progress.clone();
+        crate::schedule_ui_sync();
         self.asset_replacement_feedback = None;
         self.log_event(
             crate::gettext!("Preparing asset replacement {}...", missing.path),
@@ -345,13 +337,36 @@ impl CheckerApp {
             } else {
                 replacement
             };
-            let result = crate::assets::replace_missing_asset(
-                &route.path,
-                &assets_path,
-                &missing.path,
-                &replacement,
-                &missing.uses,
-            )
+            let notify = |status: &crate::assets::ReplacementStatus| {
+                if let Ok(mut p) = latest.lock() {
+                    *p = status.clone();
+                }
+                crate::schedule_ui_sync();
+            };
+            let progress = crate::assets::ReplacementProgress::new(&notify);
+            let result = if replacement
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ap"))
+            {
+                crate::assets::replace_from_archive(
+                    &route.path,
+                    &assets_path,
+                    &missing.path,
+                    &replacement,
+                    &replacement_relative,
+                    &missing.uses,
+                    &progress,
+                )
+            } else {
+                crate::assets::replace_missing_asset(
+                    &route.path,
+                    &assets_path,
+                    &missing.path,
+                    &replacement,
+                    &missing.uses,
+                    &progress,
+                )
+            }
             .map(|mut report| {
                 let mut original_files: Vec<_> = missing
                     .uses
@@ -360,7 +375,12 @@ impl CheckerApp {
                     .collect::<HashSet<_>>()
                     .into_iter()
                     .collect();
+                if report.preload_added {
+                    original_files
+                        .push(route.path.join("RouteProperties.xml").display().to_string());
+                }
                 original_files.sort();
+                original_files.dedup();
                 let timestamp_unix_seconds = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
@@ -467,8 +487,6 @@ impl CheckerApp {
             state.view_revision += 1;
             state.filtered_indices.clear();
             self.inventory_refresh_pending = true;
-            state.umlaut_assets.clear();
-            state.scanning_umlauts = false;
         }
     }
 
@@ -592,7 +610,6 @@ impl CheckerApp {
 
     pub(crate) fn receive_background_results(&mut self) {
         self.flush_progress_log(false);
-        self.poll_inventory_scan();
         self.poll_asset_replacement();
         self.poll_route_scan();
         self.poll_check_messages();
@@ -635,71 +652,6 @@ impl CheckerApp {
         }
     }
 
-    fn poll_inventory_scan(&mut self) {
-        let Some(result) = poll_receiver(
-            &mut self.inventory_scan,
-            &crate::gettext!("Failed to obtain umlauts check result."),
-        ) else {
-            return;
-        };
-        match result {
-            Ok((assets, errors)) => {
-                if let Some(check_result) = self.result.as_mut() {
-                    check_result.umlaut_assets = assets.clone();
-                    for error in &errors {
-                        if !check_result.conversion_errors.contains(error) {
-                            check_result.conversion_errors.push(error.clone());
-                        }
-                    }
-                    check_result.conversion_errors.sort();
-                }
-                let window_error = match self.asset_inventory_state.lock() {
-                    Ok(mut state) => {
-                        state.umlaut_assets = assets.clone();
-                        state.scanning_umlauts = false;
-                        state.show_umlauts = true;
-                        state.error = if errors.is_empty() {
-                            None
-                        } else {
-                            Some(errors.join("\n"))
-                        };
-                        None
-                    }
-                    Err(error) => Some(error.to_string()),
-                };
-                let (message, level) = if errors.is_empty() {
-                    (
-                        crate::gettext!("Umlauts check completed. Found: {}.", assets.len()),
-                        LogLevel::Success,
-                    )
-                } else {
-                    (
-                        crate::gettext!(
-                            "Check completed. Found: {}, analysis errors: {}.",
-                            assets.len(),
-                            errors.len()
-                        ),
-                        LogLevel::Warning,
-                    )
-                };
-                self.log_event(message, level);
-                if let Some(error) = window_error {
-                    self.status.push_str(&crate::gettext!(
-                        "Failed to update inventory window status: {}",
-                        error
-                    ));
-                }
-            }
-            Err(error) => {
-                if let Ok(mut state) = self.asset_inventory_state.lock() {
-                    state.scanning_umlauts = false;
-                    state.error = Some(error.clone());
-                }
-                self.log_event(error, LogLevel::Error);
-            }
-        }
-    }
-
     fn poll_asset_replacement(&mut self) {
         let received = self
             .asset_replacement
@@ -718,6 +670,19 @@ impl CheckerApp {
             self.asset_replacement = None;
             match result {
                 Ok(report) => {
+                    if report.preload_added {
+                        let pair = report
+                            .replacement_asset
+                            .split('/')
+                            .take(2)
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        self.log_event(
+                            crate::gettext!("Added {} to RouteProperties.xml", pair),
+                            LogLevel::Success,
+                        );
+                        self.inventory_replacement_pending_check = true;
+                    }
                     let log_message = report.log_file.as_ref().map_or_else(
                         || {
                             report.log_error.as_ref().map_or_else(
@@ -731,10 +696,7 @@ impl CheckerApp {
                         check_result
                             .missing_assets
                             .retain(|asset| asset.path != missing_path);
-                        (
-                            check_result.missing_assets.len(),
-                            check_result.umlaut_assets.len(),
-                        )
+                        check_result.missing_assets.len()
                     });
                     self.missing_assets_shown = false;
                     self.asset_replacement_feedback = Some(Ok(crate::gettext!(
@@ -764,7 +726,7 @@ impl CheckerApp {
                             LogLevel::Info,
                         );
                     }
-                    if remaining_assets == Some((0, 0)) {
+                    if remaining_assets == Some(0) {
                         self.log_event(
                             crate::gettext!(
                                 "All missing assets have been processed. The final route check is being performed..."
@@ -773,12 +735,11 @@ impl CheckerApp {
                         );
                         self.inventory_replacement_pending_check = false;
                         self.start_check();
-                    } else if let Some((remaining, umlauts)) = remaining_assets {
+                    } else if let Some(remaining) = remaining_assets {
                         self.log_event(
                             crate::gettext!(
-                                "Replacement completed. Missing assets remaining: {0}; assets with umlauts: {1}.",
-                                remaining,
-                                umlauts
+                                "Replacement completed. Missing assets remaining: {}.",
+                                remaining
                             ),
                             LogLevel::Info,
                         );

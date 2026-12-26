@@ -210,6 +210,17 @@ fn collect_and_validate_source_files(
                 ));
             }
         }
+        if let RouteFile::Archive { archive, name, .. } = &source
+            && (archive.parent() != Some(route_path)
+                || Path::new(name)
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_))))
+        {
+            return Err(format!(
+                "Invalid route archive member: {}",
+                source.display()
+            ));
+        }
         source_files.insert(source);
     }
     Ok(source_files)
@@ -284,12 +295,49 @@ pub fn asset_key(path: &str) -> String {
     path.to_lowercase()
 }
 
-fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    let n = needle.as_bytes();
-    haystack
-        .as_bytes()
-        .windows(n.len())
-        .any(|w| w.eq_ignore_ascii_case(n))
+/// Asset BINs must contain a complete SERZ blueprint, not just a plausible filename.
+pub(super) fn blueprint_type(bytes: &[u8]) -> Result<String, String> {
+    let root = SerzReader::new(bytes).parse()?;
+    let invalid = || crate::gettext!("Expected a SERZ blueprint in the selected asset");
+    let SerzNode::Element { name, children, .. } = &root else {
+        return Err(invalid());
+    };
+    let blueprint = if name == "cBlueprintLoader" {
+        let contents = children
+            .iter()
+            .find_map(|child| match child {
+                SerzNode::Element { name, children, .. } if name == "Blueprint" => Some(children),
+                _ => None,
+            })
+            .ok_or_else(invalid)?;
+        match contents.as_slice() {
+            [SerzNode::Element { name, .. }] => name,
+            _ => return Err(invalid()),
+        }
+    } else {
+        name
+    };
+    if !blueprint.ends_with("Blueprint") || blueprint == "Blueprint" {
+        return Err(invalid());
+    }
+    Ok(blueprint.clone())
+}
+
+pub(super) fn encode_route_xml(original: &[u8], xml: &str) -> Vec<u8> {
+    if original.starts_with(&[0xff, 0xfe]) || original.starts_with(&[0xfe, 0xff]) {
+        let le = original[0] == 0xff;
+        std::iter::once(0xfeff)
+            .chain(xml.encode_utf16())
+            .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() })
+            .collect()
+    } else {
+        let mut bytes = Vec::with_capacity(xml.len() + 3);
+        if original.starts_with(b"\xef\xbb\xbf") {
+            bytes.extend_from_slice(b"\xef\xbb\xbf");
+        }
+        bytes.extend_from_slice(xml.as_bytes());
+        bytes
+    }
 }
 
 /// Заменяет все вхождения отсутствующего ассета в файлах маршрута на выбранный `.bin`.
@@ -299,6 +347,7 @@ pub(crate) fn replace_missing_asset(
     old_asset: &str,
     replacement_path: &Path,
     uses: &[AssetUse],
+    progress: &ReplacementProgress,
 ) -> Result<AssetReplacementReport, String> {
     let replacement_path = replacement_path
         .canonicalize()
@@ -319,6 +368,98 @@ pub(crate) fn replace_missing_asset(
         ));
     }
 
+    let bytes = fs::read(&replacement_path).map_err(|e| e.to_string())?;
+    replace_with_blueprint(
+        route_path,
+        old_asset,
+        replacement_relative,
+        &bytes,
+        uses,
+        progress,
+    )
+}
+
+fn strip_path_prefix_ignore_ascii_case<'a>(path: &'a str, segment: &str) -> Option<&'a str> {
+    let bytes = path.as_bytes();
+    let seg_bytes = segment.as_bytes();
+    if bytes.len() > seg_bytes.len()
+        && bytes[..seg_bytes.len()].eq_ignore_ascii_case(seg_bytes)
+        && bytes[seg_bytes.len()] == b'/'
+    {
+        Some(&path[seg_bytes.len() + 1..])
+    } else {
+        None
+    }
+}
+
+/// Keep archive blueprints in the product archive. A loose file would override
+/// the user's selection in game, so reject this ambiguous case.
+pub(crate) fn replace_from_archive(
+    route_path: &Path,
+    assets_path: &Path,
+    old_asset: &str,
+    archive: &Path,
+    entry: &str,
+    uses: &[AssetUse],
+    progress: &ReplacementProgress,
+) -> Result<AssetReplacementReport, String> {
+    let assets = assets_path.canonicalize().map_err(|e| e.to_string())?;
+    let archive = archive.canonicalize().map_err(|e| e.to_string())?;
+    let relative = archive
+        .strip_prefix(&assets)
+        .map_err(|_| "Archive must be inside Assets")?;
+    if relative.components().count() != 3
+        || !archive
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("ap"))
+        || !Path::new(entry)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+        || Path::new(entry)
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("Select a BIN in an Assets/Provider/Product archive".into());
+    }
+    let product_dir = relative.parent().ok_or("Missing product directory")?;
+    let mut parts = product_dir.iter();
+    let provider = parts
+        .next()
+        .and_then(|v| v.to_str())
+        .ok_or("Invalid provider")?;
+    let product = parts
+        .next()
+        .and_then(|v| v.to_str())
+        .ok_or("Invalid product")?;
+    let entry_path = entry.replace('\\', "/");
+    let inner = strip_path_prefix_ignore_ascii_case(&entry_path, provider)
+        .and_then(|rest| strip_path_prefix_ignore_ascii_case(rest, product))
+        .or_else(|| strip_path_prefix_ignore_ascii_case(&entry_path, product))
+        .unwrap_or(&entry_path);
+    let rel = product_dir.join(inner);
+    let virtual_path = assets.join(&rel);
+    if virtual_path.try_exists().map_err(|e| e.to_string())? {
+        return Err(crate::gettext!(
+            "A loose file overrides this archive entry. Select the file directly: {}",
+            virtual_path.display()
+        ));
+    }
+    let bytes = super::checker::read_archive_member_bytes(
+        &archive,
+        entry,
+        &mut super::checker::ZipCache::new(),
+    )?;
+    replace_with_blueprint(route_path, old_asset, &rel, &bytes, uses, progress)
+}
+
+fn replace_with_blueprint(
+    route_path: &Path,
+    old_asset: &str,
+    replacement_relative: &Path,
+    bytes: &[u8],
+    uses: &[AssetUse],
+    progress: &ReplacementProgress,
+) -> Result<AssetReplacementReport, String> {
     let replacement_parts: Vec<String> = replacement_relative
         .components()
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
@@ -343,6 +484,9 @@ pub(crate) fn replace_missing_asset(
         .to_string_lossy()
         .replace('/', "\\");
     let new_asset = replacement_relative.to_string_lossy().replace('\\', "/");
+    if asset_key(old_asset) == asset_key(&new_asset) {
+        return Err(crate::gettext!("Select a different replacement asset."));
+    }
     if uses.is_empty() {
         return Err(crate::gettext!(
             "No usage locations were found for the missing asset."
@@ -350,22 +494,24 @@ pub(crate) fn replace_missing_asset(
     }
 
     let asset_type = classify_route_asset_type(old_asset, uses);
-    let replacement_xml = read_serz_xml(&replacement_path)
-        .ok()
-        .or_else(|| fs::read_to_string(&replacement_path).ok());
-    let root_tag = replacement_xml.as_deref().and_then(first_blueprint_tag);
+    if !is_safe_for_global_replacement(old_asset, uses) {
+        return Err(crate::gettext!(
+            "You can't change the track infrastructure parts through the program!"
+        ));
+    }
+    let root_tag = blueprint_type(bytes)?;
+    let tag = root_tag.as_str();
 
     match asset_type {
         RouteAssetType::Scenery => {
-            if let Some(tag) = &root_tag
-                && ![
-                    "cSceneryBlueprint",
-                    "cAnimSceneryBlueprint",
-                    "cTimeSceneryBlueprint",
-                    "cSimpleWaterBlueprint",
-                    "cPrecipitationBlueprint",
-                ]
-                .contains(&tag.as_str())
+            if ![
+                "cSceneryBlueprint",
+                "cAnimSceneryBlueprint",
+                "cTimeSceneryBlueprint",
+                "cSimpleWaterBlueprint",
+                "cPrecipitationBlueprint",
+            ]
+            .contains(&tag)
             {
                 return Err(crate::gettext!(
                     "Type of selected asset mismatched with type of missing asset."
@@ -373,13 +519,12 @@ pub(crate) fn replace_missing_asset(
             }
         }
         RouteAssetType::Loft => {
-            if let Some(tag) = &root_tag
-                && ![
-                    "cLoftBlueprint",
-                    "cTrackSectionBlueprint",
-                    "cRoadSectionBlueprint",
-                ]
-                .contains(&tag.as_str())
+            if ![
+                "cLoftBlueprint",
+                "cTrackSectionBlueprint",
+                "cRoadSectionBlueprint",
+            ]
+            .contains(&tag)
             {
                 return Err(crate::gettext!(
                     "Type of selected asset mismatched with type of missing asset."
@@ -387,9 +532,7 @@ pub(crate) fn replace_missing_asset(
             }
         }
         RouteAssetType::Road => {
-            if let Some(tag) = &root_tag
-                && tag != "cRoadSectionBlueprint"
-            {
+            if tag != "cRoadSectionBlueprint" {
                 return Err(crate::gettext!(
                     "Type of selected asset mismatched with type of missing asset."
                 ));
@@ -403,169 +546,120 @@ pub(crate) fn replace_missing_asset(
         _ => {}
     }
 
-    if contains_ignore_ascii_case(old_asset, "trackrules")
-        || contains_ignore_ascii_case(old_asset, "junctions")
-        || uses.iter().any(|usage| {
-            let path = usage.source_file.display();
-            contains_ignore_ascii_case(&path, "tracks.bin")
-                || contains_ignore_ascii_case(&path, "/networks/")
-                || contains_ignore_ascii_case(&path, "\\networks\\")
-                || contains_ignore_ascii_case(&path, "trackrules")
-                || contains_ignore_ascii_case(&path, "junctions")
-        })
-    {
-        return Err(crate::gettext!(
-            "You can't change the track infrastructure parts through the program!"
-        ));
-    }
-
     let source_files =
         collect_and_validate_source_files(route_path, uses, &crate::gettext!("replacements"))?;
 
-    println!("[Replacement] Asset replaced: {old_asset} -> {new_asset}");
+    let mut expected = std::collections::HashMap::new();
+    for usage in uses {
+        *expected.entry(&usage.source_file).or_insert(0usize) += usage.count as usize;
+    }
+    progress.update(ReplacementStage::Preparing, |p| {
+        p.total = source_files.len();
+        p.expected = expected.values().sum();
+    });
+    let old_key = asset_key(old_asset);
 
     let (old_provider, old_product, old_blueprint) = asset_blueprint_ref(old_asset);
 
-    let mut staged = Vec::new();
-    let mut replaced_instances = 0;
-    for source_file in source_files {
-        println!("[Replacement] Processing file: {}", source_file.display());
-        let is_binary = source_file
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("bin"));
-        if !is_binary
-            && !source_file
+    // Bound the number of decoded SERZ trees held at once. All writes still
+    // happen serially, only after every file passed round-trip validation.
+    use rayon::prelude::*;
+    let files: Vec<_> = source_files.into_iter().collect();
+    let chunk_size = files.len().div_ceil(2).max(1);
+    let replacement_xml = [
+        escape_xml_text(&replacement_provider),
+        escape_xml_text(&replacement_product),
+        escape_xml_text(&replacement_blueprint),
+    ];
+    let stage_batch = |files: &[RouteFile]| {
+        let mut archives = super::checker::ZipCache::new();
+        let mut staged = Vec::with_capacity(files.len());
+        for source_file in files.iter().cloned() {
+            let expected_count = expected[&source_file];
+            let label = source_file.file_name();
+            progress.update(ReplacementStage::Preparing, |p| p.file.clone_from(&label));
+            let is_binary = source_file
                 .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("xml"))
-        {
-            return Err(crate::gettext!(
-                "Unknown route file format: {}",
-                source_file.display()
-            ));
-        }
-
-        let temp = create_temporary_work_directory(&source_work_parent(&source_file, route_path))?;
-        let file_path = source_file.materialize(temp.path())?;
-
-        if is_binary {
-            let bytes = fs::read(&file_path).map_err(|error| {
-                crate::gettext!(
-                    "Failed to read {} before replace: {}",
-                    source_file.display(),
-                    error
-                )
-            })?;
-            let mut reader = SerzReader::new(&bytes);
-            let mut root = reader.parse().map_err(|error| {
-                crate::gettext!(
-                    "Failed to read {} before replace: {}",
-                    source_file.display(),
-                    error
-                )
-            })?;
-            println!(
-                "[Replacement Debug] Searching: Provider='{old_provider}', Product='{old_product}', Blueprint='{old_blueprint}'"
-            );
-            println!(
-                "[Replacement Debug] Replacing with: Provider='{replacement_provider}', Product='{replacement_product}', Blueprint='{replacement_blueprint}'"
-            );
-            let count = root.replace_blueprint_references(
-                &old_provider,
-                &old_product,
-                &old_blueprint,
-                &replacement_provider,
-                &replacement_product,
-                &replacement_blueprint,
-            );
-            if count == 0 {
-                return Err(format!(
-                    "No matching reference in {}. Refresh the route scan.",
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("bin"));
+            if !is_binary
+                && !source_file
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("xml"))
+            {
+                return Err(crate::gettext!(
+                    "Unknown route file format: {}",
                     source_file.display()
                 ));
             }
-            let (converted_path, serialized_len) = stage_modified_bin(
-                &root,
-                reader.preamble.as_ref(),
-                &source_file,
-                temp.path(),
-                "replacement.bin",
-                "Replacement cancelled, original not modified.",
-            )?;
-            println!(
-                "[Replacement] Serialized {serialized_len} bytes for {}",
-                source_file.display()
-            );
-            replaced_instances += count;
-            staged.push((source_file, temp, converted_path));
-        } else {
-            let xml_path = temp.path().join("source.xml");
-            fs::copy(&file_path, &xml_path).map_err(|error| {
-                crate::gettext!(
-                    "Failed to prepare {} before replace: {}",
-                    source_file.display(),
-                    error
-                )
-            })?;
 
-            let mut xml = fs::read_to_string(&xml_path).map_err(|error| {
-                crate::gettext!(
-                    "Failed to read XML for {}: {}",
-                    source_file.display(),
-                    error
-                )
-            })?;
-            let references = extract_asset_references_with_locations(&xml);
-            let mut edits: Vec<_> = references
-                .into_iter()
-                .filter(|reference| reference.path.eq_ignore_ascii_case(old_asset))
-                .flat_map(|reference| {
-                    [
-                        (
-                            reference.provider_range,
-                            escape_xml_text(&replacement_provider),
-                        ),
-                        (
-                            reference.product_range,
-                            escape_xml_text(&replacement_product),
-                        ),
-                        (
-                            reference.blueprint_range,
-                            escape_xml_text(&replacement_blueprint),
-                        ),
-                    ]
-                })
-                .collect();
-            let instances = edits.len() / 3;
-            if instances == 0 {
-                return Err(format!(
-                    "No matching reference in {}. Refresh the route scan.",
+            let temp =
+                create_temporary_work_directory(&source_work_parent(&source_file, route_path))?;
+            let bytes = match &source_file {
+                RouteFile::Path(path) => {
+                    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?
+                }
+                RouteFile::Archive { archive, name, .. } => {
+                    super::checker::read_archive_member_bytes(archive, name, &mut archives)?
+                }
+            };
+            if is_binary {
+                let mut reader = SerzReader::new(&bytes);
+                let mut root = reader.parse().map_err(|error| {
+                    crate::gettext!(
+                        "Failed to read {} before replace: {}",
+                        source_file.display(),
+                        error
+                    )
+                })?;
+                let count = root.replace_blueprint_references(
+                    &old_provider,
+                    &old_product,
+                    &old_blueprint,
+                    &replacement_provider,
+                    &replacement_product,
+                    &replacement_blueprint,
+                );
+                if count == 0 || count != expected_count {
+                    return Err(format!(
+                        "Expected {expected_count} references, found {count} in {}. Refresh the route scan.",
+                        source_file.display()
+                    ));
+                }
+                let (converted_path, serialized_len) = stage_modified_bin(
+                    &root,
+                    reader.preamble.as_ref(),
+                    &source_file,
+                    temp.path(),
+                    "replacement.bin",
+                    "Replacement cancelled, original not modified.",
+                )?;
+                println!(
+                    "[Replacement] Serialized {serialized_len} bytes for {}",
                     source_file.display()
-                ));
+                );
+                staged.push((source_file, temp, converted_path));
+            } else {
+                let xml_path = temp.path().join("source.xml");
+                let xml = replace_xml(&bytes, &old_key, &replacement_xml, expected_count)
+                    .map_err(|e| format!("{}: {e}", source_file.display()))?;
+                fs::write(&xml_path, xml).map_err(|e| e.to_string())?;
+                staged.push((source_file, temp, xml_path));
             }
-            edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-            for (range, value) in edits {
-                xml.replace_range(range, &value);
-            }
-            validate_xml_document(&xml).map_err(|error| {
-                crate::gettext!(
-                    "Replacement in {} created broken XML: {}",
-                    source_file.display(),
-                    error
-                )
-            })?;
-            fs::write(&xml_path, xml).map_err(|error| {
-                crate::gettext!(
-                    "Failed to write temporary XML for {}: {}",
-                    source_file.display(),
-                    error
-                )
-            })?;
-
-            replaced_instances += instances;
-            staged.push((source_file, temp, xml_path));
+            progress.update(ReplacementStage::Preparing, |p| {
+                p.file = label;
+                p.prepared += 1;
+                p.references += expected_count;
+            });
         }
-    }
 
+        Ok::<_, String>(staged)
+    };
+    let batches = files
+        .par_chunks(chunk_size)
+        .map(stage_batch)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut staged: Vec<_> = batches.into_iter().flatten().collect();
+    let replaced_instances = expected.values().sum::<usize>();
     if staged.is_empty() {
         return Err(crate::gettext!(
             "No usage of {} found in the source code of the route. Update check and repeat.",
@@ -573,42 +667,90 @@ pub(crate) fn replace_missing_asset(
         ));
     }
 
+    progress.update(ReplacementStage::Preload, |p| {
+        p.file = "RouteProperties.xml".into()
+    });
+    let (properties, original) = super::checker::read_route_properties(route_path)?;
+    let target = properties.install_target(route_path);
+    // If the route properties themselves contain the replaced reference, merge
+    // both edits and install the file exactly once.
+    let pending = staged
+        .iter()
+        .position(|(source, _, _)| source.install_target(route_path) == target);
+    let pending_bytes = pending
+        .map(|idx| fs::read(&staged[idx].2))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let updated = super::preload::add(
+        pending_bytes.as_deref().unwrap_or(&original),
+        &replacement_provider,
+        &replacement_product,
+    )?;
+    let preload_added = updated.is_some();
+    let extra_properties = preload_added && pending.is_none();
+    if let Some(bytes) = updated {
+        if let Some(idx) = pending {
+            fs::write(&staged[idx].2, bytes).map_err(|e| e.to_string())?;
+            staged.swap(0, idx);
+        } else {
+            if let RouteFile::Path(path) = &properties {
+                let root = route_path.canonicalize().map_err(|e| e.to_string())?;
+                if !path
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+                    .starts_with(root)
+                {
+                    return Err("RouteProperties.xml is outside the route".into());
+                }
+            }
+            let temp = create_temporary_work_directory(route_path)?;
+            let file = temp.path().join("RouteProperties.xml");
+            fs::write(&file, bytes).map_err(|e| e.to_string())?;
+            staged.insert(0, (properties, temp, file));
+        }
+    }
+
+    progress.update(ReplacementStage::Installing, |p| {
+        p.file = staged[0].0.file_name()
+    });
     let mut backups = Vec::new();
     let mut transaction = FileTransaction::new();
     let mut replaced_files = 0;
     for (source_file, _temp, converted_path) in staged {
-        println!("[Replacement] Installed file: {}", source_file.display());
         match install_route_file(route_path, &source_file, &converted_path) {
             Ok(backup) => {
                 transaction.record_route(source_file.install_target(route_path), backup.clone());
                 if let Some(backup_path) = backup {
-                    println!("[Replacement] Backup created: {}", backup_path.display());
-
                     backups.push(backup_path);
                 }
-                replaced_files += 1;
+                if !extra_properties || source_file.install_target(route_path) != target {
+                    replaced_files += 1;
+                }
+                progress.update(ReplacementStage::Installing, |p| {
+                    p.file = source_file.file_name();
+                    p.installed = replaced_files;
+                    p.backups = backups.len();
+                });
             }
             Err(error) => {
+                progress.update(ReplacementStage::RollingBack, |p| {
+                    p.file = source_file.file_name()
+                });
                 if let Err(rollback) = transaction.rollback() {
                     return Err(format!("{error}. Rollback failed: {rollback}"));
                 }
                 return Err(crate::gettext!(
-                    "Replaced entries: {}; changed files: {}. Error in {}: {}. Created backups: {}",
-                    replaced_instances,
-                    replaced_files,
+                    "Replacement cancelled. Changes rolled back. Error in {}: {}",
                     source_file.display(),
-                    error,
-                    backups
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    error
                 ));
             }
         }
     }
     transaction.commit();
+    progress.update(ReplacementStage::Complete, |p| p.file.clear());
     Ok(AssetReplacementReport {
+        preload_added,
         replaced_files,
         replaced_instances,
         backups,
@@ -616,4 +758,53 @@ pub(crate) fn replace_missing_asset(
         log_file: None,
         log_error: None,
     })
+}
+
+fn replace_xml(
+    bytes: &[u8],
+    old_key: &str,
+    replacement: &[String; 3],
+    expected_count: usize,
+) -> Result<Vec<u8>, String> {
+    let xml = crate::routes::decode_xml_bytes(bytes);
+    if encode_route_xml(bytes, &xml) != bytes {
+        return Err("Invalid or unsupported XML encoding".into());
+    }
+    let references = extract_asset_references_with_locations(&xml);
+    let mut edits: Vec<_> = references
+        .into_iter()
+        .filter(|reference| !reference.kind.is_vehicle() && asset_key(&reference.path) == old_key)
+        .flat_map(|reference| {
+            [
+                (reference.provider_range, &replacement[0]),
+                (reference.product_range, &replacement[1]),
+                (reference.blueprint_range, &replacement[2]),
+            ]
+        })
+        .collect();
+    let instances = edits.len() / 3;
+    if instances == 0 || instances != expected_count {
+        return Err(format!(
+            "Expected {expected_count} references, found {instances}. Refresh the route scan."
+        ));
+    }
+    // References arrive in document order. Build the result once instead of
+    // repeatedly shifting the remainder of a large tile.
+    edits.sort_unstable_by_key(|(range, _)| range.start);
+    let mut result = String::with_capacity(xml.len());
+    let mut cursor = 0;
+    for (range, value) in edits {
+        if range.start < cursor {
+            return Err("Overlapping XML references".to_owned());
+        }
+        result.push_str(&xml[cursor..range.start]);
+        result.push_str(value);
+        cursor = range.end;
+    }
+    result.push_str(&xml[cursor..]);
+    let xml = encode_route_xml(bytes, &result);
+    for event in xml::reader::EventReader::new(xml.as_slice()) {
+        event.map_err(|e| e.to_string())?;
+    }
+    Ok(xml)
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::common::domain::AssetKind;
 
 pub(crate) const ANALYSIS_CACHE_FILE_NAME: &str = ".ts-checker-analysis-cache.json";
-const CACHE_VERSION: u32 = 4;
+const CACHE_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub(crate) struct FileStamp {
@@ -155,8 +155,10 @@ impl AnalysisCache {
         self.files.insert(name, file);
     }
 
-    pub(crate) fn retain(&mut self, names: &HashMap<String, ()>) {
+    pub(crate) fn retain(&mut self, names: &HashMap<String, ()>) -> bool {
+        let before = self.files.len();
         self.files.retain(|name, _| names.contains_key(name));
+        self.files.len() != before
     }
 
     pub(crate) fn save(&self, route_path: &Path) -> Result<(), String> {
@@ -196,11 +198,10 @@ impl AnalysisCache {
             files,
         };
 
-        let temporary = path.with_extension("tmp");
+        let temporary = tempfile::NamedTempFile::new_in(route_path)
+            .map_err(|error| crate::gettext!("Failed to write analysis cache: {}", error))?;
         {
-            let file = File::create(&temporary)
-                .map_err(|error| crate::gettext!("Failed to write analysis cache: {}", error))?;
-            let mut writer = BufWriter::new(file);
+            let mut writer = BufWriter::new(temporary.as_file());
             serde_json::to_writer(&mut writer, &stored)
                 .map_err(|error| crate::gettext!("Failed to prepare analysis cache: {}", error))?;
             writer
@@ -208,14 +209,9 @@ impl AnalysisCache {
                 .map_err(|error| crate::gettext!("Failed to write analysis cache: {}", error))?;
         }
 
-        if let Err(error) = fs::rename(&temporary, &path) {
-            if fs::copy(&temporary, &path).is_ok() {
-                let _ = fs::remove_file(&temporary);
-            } else {
-                let _ = fs::remove_file(&temporary);
-                return Err(crate::gettext!("Failed to save analysis cache: {}", error));
-            }
-        }
+        temporary
+            .persist(&path)
+            .map_err(|error| crate::gettext!("Failed to save analysis cache: {}", error))?;
         Ok(())
     }
 }

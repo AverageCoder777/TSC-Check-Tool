@@ -300,7 +300,7 @@ impl MissingAssetsController {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("ap"));
             if is_ap {
-                let entries = ap_archive_entries(&replacement);
+                let entries:Vec<_> = ap_archive_entries(&replacement).into_iter().filter(|name|name.to_ascii_lowercase().ends_with(".bin")).collect();
                 let archive_name = replacement
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -313,7 +313,6 @@ impl MissingAssetsController {
                             result_revision,
                             archive_path: replacement.clone(),
                             missing: missing.clone(),
-                            rw_path: rw_path.to_string_lossy().into_owned(),
                             search_keys: entries.iter().map(|e| e.to_lowercase()).collect(),
                         });
                     }

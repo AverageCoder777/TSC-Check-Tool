@@ -4,6 +4,9 @@ use super::{
 };
 use std::path::Path;
 
+#[path = "mass_replacement.rs"]
+mod mass_replacement;
+
 /// Кэш разбора: повторная проверка берёт неизменившиеся файлы из кэша.
 #[test]
 fn rechecks_route_using_analysis_cache() {
@@ -188,6 +191,7 @@ fn replaces_asset_in_route_packed_into_archive() {
 
     let temp = tempfile::tempdir().unwrap();
     let route = temp.path();
+    std::fs::write(route.join("RouteProperties.xml"), "<cRouteProperties/>").unwrap();
     let archive = route.join("MainContent.ap");
     {
         let file = std::fs::File::create(&archive).unwrap();
@@ -205,7 +209,11 @@ fn replaces_asset_in_route_packed_into_archive() {
     }
     let assets = temp.path().join("Assets");
     std::fs::create_dir_all(assets.join("Prov2/Prod2/Scenery")).unwrap();
-    std::fs::write(assets.join("Prov2/Prod2/Scenery/New.bin"), b"new").unwrap();
+    std::fs::write(
+        assets.join("Prov2/Prod2/Scenery/New.bin"),
+        valid_scenery_bin(),
+    )
+    .unwrap();
 
     let uses = [crate::common::domain::AssetUse {
         source_file: crate::common::domain::RouteFile::Archive {
@@ -226,25 +234,13 @@ fn replaces_asset_in_route_packed_into_archive() {
         source_file_search: "Scenery/Grass.xml".to_lowercase(),
     }];
 
-    let xml = std::fs::read_to_string(&archive).ok();
-    let _ = xml;
-    let extracted = crate::assets::reference::extract_asset_references_with_locations(
-        "<root><SceneryRenderBlueprint><iBlueprintLibrary-cAbsoluteBlueprintID><BlueprintSetID><iBlueprintLibrary-cBlueprintSetID><Provider d:type=\"cDeltaString\">Prov</Provider><Product d:type=\"cDeltaString\">Prod</Product></iBlueprintLibrary-cBlueprintSetID></BlueprintSetID><BlueprintID d:type=\"cDeltaString\">Scenery/Old.bin</BlueprintID></iBlueprintLibrary-cAbsoluteBlueprintID></SceneryRenderBlueprint></root>",
-    );
-    eprintln!(
-        "DBG references: {:?}",
-        extracted
-            .iter()
-            .map(|reference| reference.path.clone())
-            .collect::<Vec<_>>()
-    );
-
     let report = super::replace_missing_asset(
         route,
         &assets,
         "Prov/Prod/Scenery/Old.bin",
         &assets.join("Prov2/Prod2/Scenery/New.bin"),
         &uses,
+        &super::ReplacementProgress::new(&|_| {}),
     )
     .expect("замена ассета в архиве должна проходить");
 
@@ -491,4 +487,505 @@ fn detects_geometry_and_texture_references_in_asset_xml() {
     assert_eq!(references.len(), 2);
     assert_eq!(references[0].0.to_text(), r"RailVehicles\Brücke.GeoPcDx");
     assert_eq!(references[1].0.to_text(), r"Textures\Bäume.TgPcDx");
+}
+
+fn valid_scenery_bin() -> Vec<u8> {
+    use crate::common::serz::{SerzNode, encode_binary_tree};
+    let (root, preamble) = SerzNode::from_xml_str(
+        "<cBlueprintLoader><Blueprint><cSceneryBlueprint/></Blueprint></cBlueprintLoader>",
+    )
+    .unwrap();
+    encode_binary_tree(&root, preamble.as_ref()).unwrap()
+}
+
+pub(crate) fn copy_route(src: &Path, ignore_scenarios: bool) -> tempfile::TempDir {
+    use std::fs;
+    let copy = tempfile::tempdir().unwrap();
+    let mut files = collect_route_files(src, ignore_scenarios).unwrap();
+    files.extend(
+        fs::read_dir(src)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("ap"))),
+    );
+    for f in files {
+        let dest = copy.path().join(f.strip_prefix(src).unwrap());
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(&f, dest).unwrap();
+    }
+    copy
+}
+
+#[test]
+#[ignore = "requires local RailWorks routes and assets"]
+fn benchmark_route_copies() {
+    use super::*;
+    use std::time::Instant;
+    let rw = Path::new(r"X:\SteamLibrary\steamapps\common\RailWorks");
+    let assets = rw.join("Assets");
+    for id in [
+        "dd224baa-f5f7-46b9-a5f2-5aa2f1a74e8c",
+        "8378d7b6-30ad-4c29-a5ac-16d3c2b26ff7",
+        "00000042-0000-0000-0000-000000002014",
+    ] {
+        let copy = copy_route(&rw.join("Content/Routes").join(id), true);
+        let r = copy.path();
+        let mut last = None;
+        for i in 0..3 {
+            let t = Instant::now();
+            let c = check_route(r, &assets, true, 8, |_| {}).unwrap();
+            let sig = c
+                .asset_inventory
+                .iter()
+                .map(|a| (a.path.clone(), a.usage_count, a.missing))
+                .collect::<Vec<_>>();
+            println!(
+                "PROBE {id} {i} {:?} inventory={} missing={} errors={} issues={}",
+                t.elapsed(),
+                sig.len(),
+                c.missing_assets.len(),
+                c.conversion_errors.len(),
+                c.structure_issues.len()
+            );
+            assert!(c.conversion_errors.is_empty(), "{:?}", c.conversion_errors);
+            assert!(c.structure_issues.is_empty(), "{:?}", c.structure_issues);
+            if let Some(prev) = last {
+                assert_eq!(sig, prev);
+            }
+            last = Some(sig);
+            if i != 2 {
+                continue;
+            }
+            let mut candidates = c.asset_inventory.iter().filter(|a| {
+                a.path.to_lowercase().contains("/scenery/")
+                    && assets.join(&a.path).exists()
+                    && a.uses.iter().all(|u| {
+                        u.source_file_search.contains("scenery")
+                            && u.source_file_search.ends_with(".bin")
+                    })
+            });
+            let new = candidates
+                .clone()
+                .find(|a| {
+                    blueprint_type(&std::fs::read(assets.join(&a.path)).unwrap()).as_deref()
+                        == Ok("cSceneryBlueprint")
+                })
+                .unwrap();
+            let old = candidates
+                .find(|a| a.path != new.path && a.uses.len() <= 5)
+                .unwrap();
+            let archived = old
+                .uses
+                .iter()
+                .filter(|u| {
+                    matches!(
+                        u.source_file,
+                        crate::common::domain::RouteFile::Archive { .. }
+                    )
+                })
+                .count();
+            println!("PROBE source {} archive usages={archived}", old.path);
+            let start = Instant::now();
+            let out = replace_missing_asset(
+                r,
+                &assets,
+                &old.path,
+                &assets.join(&new.path),
+                &old.uses,
+                &super::ReplacementProgress::new(&|_| {}),
+            )
+            .unwrap();
+            println!(
+                "PROBE real replace {:?} expected={} result={:?}",
+                start.elapsed(),
+                old.usage_count,
+                (out.replaced_instances, out.replaced_files)
+            );
+            assert_eq!(out.replaced_instances, old.usage_count);
+            let after = check_route(r, &assets, true, 8, |_| {}).unwrap();
+            assert!(after.conversion_errors.is_empty());
+            let mut expected = last.as_ref().unwrap().clone();
+            expected.retain(|(path, _, _)| path != &old.path);
+            expected.iter_mut().find(|a| a.0 == new.path).unwrap().1 += old.usage_count;
+            let actual = after
+                .asset_inventory
+                .iter()
+                .map(|a| (a.path.clone(), a.usage_count, a.missing))
+                .collect::<Vec<_>>();
+            assert!(
+                actual == expected,
+                "Unexpected changes after replacement of {}",
+                old.path
+            );
+        }
+    }
+}
+
+fn route_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let route = dir.path().join("Route");
+    let assets = dir.path().join("Assets");
+    std::fs::create_dir_all(route.join("Scenery")).unwrap();
+    std::fs::write(route.join("RouteProperties.xml"), "<cRouteProperties/>").unwrap();
+    std::fs::create_dir_all(assets.join("Q/Y")).unwrap();
+    std::fs::write(assets.join("Q/Y/new.bin"), valid_scenery_bin()).unwrap();
+    (dir, route, assets)
+}
+
+const BARE: &str = r#"<Provider d:type="cDeltaString">P</Provider><Product d:type="cDeltaString">X</Product><BlueprintID d:type="cDeltaString">a.xml</BlueprintID>"#;
+fn document(body: &str) -> String {
+    format!(r#"<Root xmlns:d="http://www.kuju.com/TnT/2003/Delta">{body}</Root>"#)
+}
+fn tiny_bin() -> Vec<u8> {
+    use crate::common::serz::{SerzNode, encode_binary_tree};
+    let (root, preamble) = SerzNode::from_xml_str(&document(BARE)).unwrap();
+    let bytes = encode_binary_tree(&root, preamble.as_ref()).unwrap();
+    assert!(bytes.len() < 256);
+    bytes
+}
+fn archive(path: &Path, entries: &[(&str, &[u8])]) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for &(name, bytes) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[test]
+fn scans_and_replaces_short_unwrapped_serz_on_disk_and_in_archive() {
+    let (_tmp, r, a) = route_fixture();
+    std::fs::write(r.join("Scenery/a.bin"), tiny_bin()).unwrap();
+    archive(&r.join("MainContent.ap"), &[("Scenery/b.bin", &tiny_bin())]);
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    let old = &c.asset_inventory[0];
+    assert_eq!(old.usage_count, 2);
+    let result = super::replace_missing_asset(
+        &r,
+        &a,
+        &old.path,
+        &a.join("Q/Y/new.bin"),
+        &old.uses,
+        &super::ReplacementProgress::new(&|_| {}),
+    )
+    .unwrap();
+    assert_eq!((result.replaced_instances, result.replaced_files), (2, 2));
+    let after = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    assert_eq!(after.asset_inventory.len(), 1);
+    assert_eq!(after.asset_inventory[0].usage_count, 2);
+    assert_eq!(after.asset_inventory[0].path, "Q/Y/new.bin");
+}
+
+#[test]
+fn archived_track_tiles_are_protected_and_count_as_route_files() {
+    let (_tmp, r, a) = route_fixture();
+    let tile = "Networks/Track Tiles/+000000+000000.bin";
+    archive(
+        &r.join("MainContent.ap"),
+        &[(tile, &tiny_bin()), ("RouteProperties.xml", b"<root/>")],
+    );
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    assert!(c.structure_issues.is_empty(), "{:?}", c.structure_issues);
+    let old = &c.asset_inventory[0];
+    assert!(!super::is_safe_for_global_replacement(&old.path, &old.uses));
+    assert!(
+        super::replace_missing_asset(
+            &r,
+            &a,
+            &old.path,
+            &a.join("Q/Y/new.bin"),
+            &old.uses,
+            &super::ReplacementProgress::new(&|_| {})
+        )
+        .is_err()
+    );
+    assert!(!r.join(tile).exists());
+}
+
+#[test]
+fn malformed_replacement_and_stale_counts_leave_all_tiles_untouched() {
+    let (_tmp, r, a) = route_fixture();
+    let file = r.join("Scenery/a.xml");
+    let other = r.join("Scenery/b.xml");
+    for f in [&file, &other] {
+        std::fs::write(f, document(BARE)).unwrap();
+    }
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    let old = &c.asset_inventory[0];
+    let new = a.join("Q/Y/new.bin");
+    let replace = || {
+        super::replace_missing_asset(
+            &r,
+            &a,
+            &old.path,
+            &new,
+            &old.uses,
+            &super::ReplacementProgress::new(&|_| {}),
+        )
+    };
+    std::fs::write(&new, b"SERZbroken").unwrap();
+    assert!(replace().is_err());
+    std::fs::write(&new, valid_scenery_bin()).unwrap();
+    std::fs::write(&other, document(&BARE.repeat(2))).unwrap();
+    assert!(replace().is_err());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), document(BARE));
+    assert_eq!(
+        std::fs::read_to_string(other).unwrap(),
+        document(&BARE.repeat(2))
+    );
+    assert_eq!(std::fs::read_dir(r.join("Scenery")).unwrap().count(), 2);
+}
+
+#[test]
+fn xml_ignores_comments_cdata_and_closed_vehicle_context() {
+    let (_tmp, r, a) = route_fixture();
+    let body = format!(
+        "<!--{BARE}--><![CDATA[{BARE}]]><iRailVehicleBlueprint>{BARE}</iRailVehicleBlueprint>{BARE}"
+    );
+    std::fs::write(r.join("Scenery/t.xml"), document(&body)).unwrap();
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    assert_eq!(c.asset_inventory.len(), 1);
+    assert_eq!(c.asset_inventory[0].usage_count, 1);
+    let old = &c.asset_inventory[0];
+    super::replace_missing_asset(
+        &r,
+        &a,
+        &old.path,
+        &a.join("Q/Y/new.bin"),
+        &old.uses,
+        &super::ReplacementProgress::new(&|_| {}),
+    )
+    .unwrap();
+    let edited = std::fs::read_to_string(r.join("Scenery/t.xml")).unwrap();
+    assert_eq!(edited.matches(BARE).count(), 3);
+    assert_eq!(edited.matches("new.xml").count(), 1);
+}
+
+#[test]
+fn replaces_unicode_case_variants_in_both_utf16_byte_orders() {
+    for le in [true, false] {
+        let (_tmp, r, a) = route_fixture();
+        let file = r.join("Scenery/a.xml");
+        let body = format!(
+            "{}{}",
+            BARE.replace("a.xml", "Ä.xml"),
+            BARE.replace("a.xml", "ä.xml")
+        );
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>{}",
+            document(&body)
+        );
+        let data: Vec<_> = std::iter::once(0xfeff)
+            .chain(xml.encode_utf16())
+            .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() })
+            .collect();
+        std::fs::write(&file, &data).unwrap();
+        let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+        let old = &c.asset_inventory[0];
+        let result = super::replace_missing_asset(
+            &r,
+            &a,
+            &old.path,
+            &a.join("Q/Y/new.bin"),
+            &old.uses,
+            &super::ReplacementProgress::new(&|_| {}),
+        )
+        .unwrap();
+        assert_eq!(result.replaced_instances, 2);
+        let after = std::fs::read(file).unwrap();
+        assert_eq!(after[..2], data[..2]);
+        assert_eq!(
+            crate::routes::decode_xml_bytes(&after)
+                .matches("new.xml")
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn archive_selection_never_overwrites_or_extracts_assets() {
+    let (_tmp, r, a) = route_fixture();
+    let f = r.join("Scenery/a.bin");
+    std::fs::write(&f, tiny_bin()).unwrap();
+    let ap = a.join("Q/Y/assets.ap");
+    archive(
+        &ap,
+        &[
+            ("new.bin", &valid_scenery_bin()),
+            ("another.bin", &valid_scenery_bin()),
+        ],
+    );
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    let old = &c.asset_inventory[0];
+    let existing = a.join("Q/Y/new.bin");
+    std::fs::write(&existing, b"custom").unwrap();
+    assert!(crate::common::archive::extract_archive_member(&ap, "new.bin", &existing).is_err());
+    assert!(
+        super::replace_from_archive(
+            &r,
+            &a,
+            &old.path,
+            &ap,
+            "new.bin",
+            &old.uses,
+            &super::ReplacementProgress::new(&|_| {})
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(existing).unwrap(), b"custom");
+    super::replace_from_archive(
+        &r,
+        &a,
+        &old.path,
+        &ap,
+        "another.bin",
+        &old.uses,
+        &super::ReplacementProgress::new(&|_| {}),
+    )
+    .unwrap();
+    assert!(!a.join("Q/Y/another.bin").exists());
+    let after = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    assert!(after.missing_assets.is_empty());
+    assert_eq!(after.asset_inventory[0].path, "Q/Y/another.bin");
+    archive(&ap, &[("x.bin", b"123")]);
+    assert_eq!(
+        super::check_route(&r, &a, true, 2, |_| {})
+            .unwrap()
+            .missing_assets
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn preload_preserves_encoding_comments_ids_and_existing_pairs() {
+    let text=r#"<?xml version="1.0" encoding="UTF-16"?>
+<cRouteProperties xmlns:d="http://www.kuju.com/TnT/2003/Delta" d:id="1">
+    <!-- <RBlueprintSetPreLoad/> -->
+    <RBlueprintSetPreLoad>
+        <iBlueprintLibrary-cBlueprintSetID d:id="2"><Provider>P</Provider><Product>X</Product></iBlueprintLibrary-cBlueprintSetID>
+    </RBlueprintSetPreLoad>
+    <AuthoredLanguage>en</AuthoredLanguage>
+</cRouteProperties>"#.replace('\n',"\r\n");
+    for le in [false, true] {
+        let bytes: Vec<_> = std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() })
+            .collect();
+        assert!(super::preload::add(&bytes, "p", "x").unwrap().is_none());
+        let next = super::preload::add(&bytes, "P", "Ä & B").unwrap().unwrap();
+        assert_eq!(&bytes[..2], &next[..2]);
+        let xml = crate::routes::decode_xml_bytes(&next);
+        assert!(xml.contains("d:id=\"3\""));
+        assert!(xml.contains("Ä &amp; B"));
+        assert!(xml.contains("<!-- <RBlueprintSetPreLoad/> -->"));
+        assert!(!xml.replace("\r\n", "").contains('\n'));
+        assert_eq!(super::preload::pairs(&xml).len(), 2);
+        assert!(super::preload::add(&next, "P", "ä & b").unwrap().is_none());
+    }
+}
+
+#[test]
+fn preload_merges_with_replacement_in_properties() {
+    let (_tmp, r, a) = route_fixture();
+    let properties = r.join("RouteProperties.xml");
+    let original = document(BARE).replace("Root", "cRouteProperties");
+    std::fs::write(&properties, &original).unwrap();
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    let old = &c.asset_inventory[0];
+    let report = super::replace_missing_asset(
+        &r,
+        &a,
+        &old.path,
+        &a.join("Q/Y/new.bin"),
+        &old.uses,
+        &super::ReplacementProgress::new(&|_| {}),
+    )
+    .unwrap();
+    assert_eq!((report.replaced_files, report.backups.len()), (1, 1));
+    assert_eq!(
+        std::fs::read_to_string(&report.backups[0]).unwrap(),
+        original
+    );
+    let result = std::fs::read_to_string(properties).unwrap();
+    assert!(result.contains("new.xml"));
+    assert!(report.preload_added);
+    assert!(super::preload::pairs(&result).contains(&("Q".into(), "Y".into())));
+}
+
+#[test]
+fn preload_in_archive_rolls_back_with_tile_and_keeps_archive_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path().join("Route");
+    let a = dir.path().join("Assets");
+    std::fs::create_dir_all(r.join("Scenery")).unwrap();
+    std::fs::create_dir_all(a.join("Q/Y")).unwrap();
+    std::fs::write(a.join("Q/Y/new.bin"), valid_scenery_bin()).unwrap();
+    let ap = r.join("MainContent.ap");
+    archive(
+        &ap,
+        &[
+            (
+                "RouteProperties.xml",
+                b"<cRouteProperties><RBlueprintSetPreLoad/></cRouteProperties>",
+            ),
+            ("Scenery/a.bin", &tiny_bin()),
+        ],
+    );
+    let original = std::fs::read(&ap).unwrap();
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    let old = &c.asset_inventory[0];
+    let replace = || {
+        super::replace_missing_asset(
+            &r,
+            &a,
+            &old.path,
+            &a.join("Q/Y/new.bin"),
+            &old.uses,
+            &super::ReplacementProgress::new(&|_| {}),
+        )
+    };
+    let conflict = r.join("Scenery/a.bin");
+    std::fs::write(&conflict, b"edited").unwrap();
+    assert!(replace().is_err());
+    assert!(!r.join("RouteProperties.xml").exists());
+    assert_eq!(std::fs::read(&conflict).unwrap(), b"edited");
+    std::fs::remove_file(conflict).unwrap();
+    let report = replace().unwrap();
+    assert_eq!(report.replaced_files, 1);
+    assert!(report.preload_added && report.backups.is_empty());
+    assert!(r.join("RouteProperties.xml").is_file());
+    assert_eq!(original, std::fs::read(ap).unwrap());
+    assert!(
+        super::check_route(&r, &a, true, 2, |_| {})
+            .unwrap()
+            .route_properties_warnings
+            .is_empty()
+    );
+}
+
+#[test]
+fn invalid_properties_abort_before_any_write() {
+    let (_tmp, r, a) = route_fixture();
+    let tile = r.join("Scenery/a.bin");
+    std::fs::write(&tile, tiny_bin()).unwrap();
+    std::fs::write(r.join("RouteProperties.xml"), "<cRouteProperties>").unwrap();
+    let c = super::check_route(&r, &a, true, 2, |_| {}).unwrap();
+    let old = &c.asset_inventory[0];
+    assert!(
+        super::replace_missing_asset(
+            &r,
+            &a,
+            &old.path,
+            &a.join("Q/Y/new.bin"),
+            &old.uses,
+            &super::ReplacementProgress::new(&|_| {})
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(tile).unwrap(), tiny_bin());
+    assert!(!r.join("RouteProperties.xml.bak1").exists());
 }

@@ -48,9 +48,14 @@ fn property<'a>(node: &'a SerzNode, key: &str) -> Option<&'a str> {
     values.next().is_none().then_some(first)
 }
 
+fn same_component(value: &str, expected: &str) -> bool {
+    let value = value.trim();
+    value.eq_ignore_ascii_case(expected) || value.to_lowercase() == expected.to_lowercase()
+}
+
 fn same_blueprint(a: &str, b: &str) -> bool {
     let normalize = |s: &str| blueprint_ext_to_xml(&s.replace('/', "\\").to_lowercase());
-    normalize(a) == normalize(b)
+    normalize(a.trim()) == normalize(b.trim())
 }
 
 fn single_child<'a>(node: &'a SerzNode, name: &'static str) -> Option<&'a SerzNode> {
@@ -65,8 +70,8 @@ fn absolute_matches(abs: &SerzNode, provider: &str, product: &str, blueprint: &s
     else {
         return false;
     };
-    property(set, "Provider").is_some_and(|v| v.eq_ignore_ascii_case(provider))
-        && property(set, "Product").is_some_and(|v| v.eq_ignore_ascii_case(product))
+    property(set, "Provider").is_some_and(|v| same_component(v, provider))
+        && property(set, "Product").is_some_and(|v| same_component(v, product))
         && property(abs, "BlueprintID").is_some_and(|v| same_blueprint(v, blueprint))
 }
 
@@ -115,6 +120,9 @@ impl SerzNode {
         new_product: &str,
         new_blueprint: &str,
     ) -> usize {
+        if matches!(self,SerzNode::Element{name,..} if name=="iRailVehicleBlueprint") {
+            return 0;
+        }
         let matched = matches!(self,SerzNode::Element{name,..} if name_matches_dash(name,"iBlueprintLibrary-cAbsoluteBlueprintID"))
             && !old_blueprint.is_empty()
             && !new_blueprint.is_empty()
@@ -123,6 +131,40 @@ impl SerzNode {
             return 0;
         };
         let mut count = usize::from(matched);
+        // Same consecutive properties as the route scanner's unwrapped references.
+        if !matched && !old_blueprint.is_empty() && !new_blueprint.is_empty() {
+            for i in 0..children.len().saturating_sub(2) {
+                if let [
+                    SerzNode::Property {
+                        name: p,
+                        value: provider,
+                        ..
+                    },
+                    SerzNode::Property {
+                        name: x,
+                        value: product,
+                        ..
+                    },
+                    SerzNode::Property {
+                        name: b,
+                        value: blueprint,
+                        ..
+                    },
+                ] = &mut children[i..i + 3]
+                    && p == "Provider"
+                    && x == "Product"
+                    && b == "BlueprintID"
+                    && same_component(provider, old_provider)
+                    && same_component(product, old_product)
+                    && same_blueprint(blueprint, old_blueprint)
+                {
+                    *provider = new_provider.to_owned();
+                    *product = new_product.to_owned();
+                    *blueprint = new_blueprint.replace('/', "\\");
+                    count += 1;
+                }
+            }
+        }
         if matched {
             for child in children.iter_mut() {
                 match child {

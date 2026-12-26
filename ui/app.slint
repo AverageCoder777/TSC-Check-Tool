@@ -90,7 +90,49 @@ export struct LogLine {
     color: color,
 }
 
+export struct ReplacementView {
+    active: bool,
+    fraction: float,
+    phase: string,
+    counts: string,
+    file: string,
+    elapsed: string,
+}
+
+component ReplacementPanel inherits Rectangle {
+    in property <ReplacementView> data;
+    height: 82px;
+    background: Theme.header;
+    border-radius: 6px;
+    border-color: Theme.border;
+    border-width: 1px;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 5px;
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: root.data.phase; color: white; font-weight: 600; font-size: 13px; }
+            Text { text: root.data.file; color: Theme.muted; horizontal-stretch: 1; overflow: elide; font-size: 12px; }
+            Text { text: root.data.elapsed; color: Theme.muted; font-size: 12px; }
+            Text { text: floor(root.data.fraction * 100) + "%"; color: Theme.accent-text; font-weight: 700; font-size: 13px; }
+        }
+        Rectangle {
+            height: 6px;
+            background: Theme.border;
+            border-radius: 3px;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.data.fraction;
+                background: Theme.accent;
+                border-radius: 3px;
+            }
+        }
+        Text { text: root.data.counts; color: Theme.muted; overflow: elide; font-size: 12px; }
+    }
+}
+
 export component MainWindow inherits AppWindow {
+    in property <ReplacementView> replacement;
     title: @tr("TSC Check Tool");
     min-width: 960px;
     min-height: 600px;
@@ -491,6 +533,7 @@ export component MainWindow inherits AppWindow {
                     }
                 }
             }
+            if root.replacement.active: ReplacementPanel { data: root.replacement; }
             Text {
                 text: status;
                 overflow: elide;
@@ -578,6 +621,7 @@ export component MainWindow inherits AppWindow {
 }
 
 export component AssetInventoryWindow inherits AppWindow {
+    in property <ReplacementView> replacement;
     title: @tr("Route assets list");
     min-width: 900px;
     min-height: 500px;
@@ -647,22 +691,23 @@ export component AssetInventoryWindow inherits AppWindow {
             sort-descending(col) => { root.sort-descending(col); }
         }
 
+        if root.replacement.active: ReplacementPanel { data: root.replacement; }
         HorizontalLayout {
             spacing: Theme.gap;
             Button {
                 text: @tr("Open in editor");
-                enabled: !filter-pending && selected-asset >= 0;
+                enabled: !root.replacement.active && !filter-pending && selected-asset >= 0;
                 clicked => { root.open-in-editor(); }
             }
             Button {
                 text: @tr("Replace");
-                enabled: !filter-pending && selected-asset >= 0 && selected-asset < inventory-is-safe.length && inventory-is-safe[selected-asset];
+                enabled: !root.replacement.active && !filter-pending && selected-asset >= 0 && selected-asset < inventory-is-safe.length && inventory-is-safe[selected-asset];
                 clicked => { root.replace-inventory-asset(selected-asset); }
             }
             Rectangle { horizontal-stretch: 1; }
             Button {
                 text: @tr("Delete");
-                enabled: !filter-pending && selected-asset >= 0 && selected-asset < inventory-can-delete.length && inventory-can-delete[selected-asset];
+                enabled: !root.replacement.active && !filter-pending && selected-asset >= 0 && selected-asset < inventory-can-delete.length && inventory-can-delete[selected-asset];
                 clicked => { root.delete-inventory-asset(selected-asset); }
             }
         }
@@ -1279,6 +1324,7 @@ export struct MissingRow {
 }
 
 export component MissingAssetsWindow inherits AppWindow {
+    in property <ReplacementView> replacement;
     title: @tr("Missing objects");
     min-width: 700px;
     min-height: 400px;
@@ -1355,6 +1401,7 @@ export component MissingAssetsWindow inherits AppWindow {
             }
             if root.can-repair-all: Button {
                 text: @tr("Fix all broken paths");
+                enabled: !root.replacement.active;
                 clicked => { repair-all-corrupted(); }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -1596,6 +1643,7 @@ export component MissingAssetsWindow inherits AppWindow {
                 }
             }
         }
+        if root.replacement.active: ReplacementPanel { data: root.replacement; }
         HorizontalLayout {
             min-height: 36px;
             padding: 4px;
@@ -1603,13 +1651,13 @@ export component MissingAssetsWindow inherits AppWindow {
 
             Button {
                 text: @tr("Replace");
-                enabled: root.is_selected_asset_replaceable;
+                enabled: !root.replacement.active && root.is_selected_asset_replaceable;
                 clicked => { replace-missing(selected-asset); }
             }
             Rectangle { horizontal-stretch: 1; }
             Button {
                 text: @tr("Delete from route");
-                enabled: root.can_delete_selected;
+                enabled: !root.replacement.active && root.can_delete_selected;
                 clicked => { root.delete-from-route(selected-asset); }
             }
         }

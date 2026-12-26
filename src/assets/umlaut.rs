@@ -1,4 +1,3 @@
-use rayon::iter::*;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -174,96 +173,6 @@ pub fn asset_chain_umlaut_evidence(
         evidence,
         unsupported,
     })
-}
-
-pub(crate) fn inspect_umlaut_asset(
-    relative_asset: &str,
-    assets_path: &Path,
-) -> (Option<UmlautAsset>, Option<String>) {
-    let mut evidence = Vec::new();
-    let mut unsupported = unsupported_characters(relative_asset);
-    if has_umlauts(relative_asset) {
-        evidence.push(format!("Umlaut in asset path: {relative_asset}"));
-    }
-    let mut scan_error = None;
-    let full_asset_path = match resolve_asset_path(assets_path, relative_asset) {
-        Ok(path) => path,
-        Err(error) => {
-            evidence.push(error.clone());
-            scan_error = Some(error);
-            None
-        }
-    };
-    if let Some(asset_path) = full_asset_path.as_deref() {
-        let expected_name = Path::new(relative_asset).file_name();
-        let actual_name = asset_path.file_name();
-        if expected_name != actual_name {
-            evidence.push(format!(
-                "File on the disk has a different name: {}",
-                asset_path.display()
-            ));
-        }
-        if asset_path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("bin"))
-        {
-            match asset_chain_umlaut_evidence(assets_path, asset_path) {
-                Ok(found) => {
-                    evidence.extend(found.evidence);
-                    unsupported.extend(found.unsupported);
-                }
-                Err(error) => {
-                    evidence.push(format!(
-                        "Dependency chain has not been fully tested: {error}"
-                    ));
-                    scan_error = Some(error);
-                }
-            }
-        }
-    }
-    let asset = (full_asset_path.is_some() && (!evidence.is_empty() || !unsupported.is_empty()))
-        .then(|| UmlautAsset {
-            path: relative_asset.to_owned(),
-        });
-    (asset, scan_error)
-}
-
-pub(crate) fn scan_umlaut_assets(
-    inventory: &[&str],
-    assets_path: &Path,
-    max_concurrent_serz: usize,
-) -> Result<(Vec<UmlautAsset>, Vec<String>), String> {
-    if inventory.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let worker_count = std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(2)
-        .min(max_concurrent_serz.max(1))
-        .min(inventory.len());
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(worker_count)
-        .build()
-        .map_err(|error| format!("Failed to create umlaut check pool: {error}"))?;
-    let scan: Vec<_> = pool.install(|| {
-        inventory
-            .par_iter()
-            .map(|asset| inspect_umlaut_asset(asset, assets_path))
-            .collect()
-    });
-    let mut umlaut_assets = Vec::new();
-    let mut errors = Vec::new();
-    for (asset, error) in scan {
-        if let Some(asset) = asset {
-            umlaut_assets.push(asset);
-        }
-        if let Some(error) = error {
-            errors.push(error);
-        }
-    }
-    umlaut_assets.sort_by(|left, right| left.path.cmp(&right.path));
-    errors.sort();
-    Ok((umlaut_assets, errors))
 }
 
 pub fn transliterated_asset_path(

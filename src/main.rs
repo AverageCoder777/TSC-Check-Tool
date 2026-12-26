@@ -127,6 +127,35 @@ fn sync_log(ui: &MainWindow, app: &mut app::CheckerApp) {
     }
 }
 
+fn replacement_view(p: &assets::ReplacementStatus) -> ReplacementView {
+    use assets::ReplacementStage::*;
+    let phase = match p.stage {
+        Starting => crate::gettext!("Checking replacement asset"),
+        Preparing => crate::gettext!("Preparing and verifying files"),
+        Preload => crate::gettext!("Checking RouteProperties.xml"),
+        Installing => crate::gettext!("Saving files"),
+        RollingBack => crate::gettext!("Restoring originals"),
+        Complete => crate::gettext!("Replacement complete"),
+    };
+    ReplacementView {
+        active: true,
+        phase: phase.into(),
+        file: p.file.as_str().into(),
+        fraction: p.fraction(),
+        counts: crate::gettext!(
+            "Prepared {0}/{1}   ·   Saved {2}/{1}   ·   References {3}/{4}   ·   Backups {5}",
+            p.prepared,
+            p.total,
+            p.installed,
+            p.references,
+            p.expected,
+            p.backups
+        )
+        .into(),
+        elapsed: format!("{:02}:{:02}", p.elapsed / 60, p.elapsed % 60).into(),
+    }
+}
+
 fn sync_ui(ui: &MainWindow) {
     if let Ok(mut app) = app_state().lock() {
         app.receive_background_results();
@@ -294,6 +323,26 @@ fn sync_ui(ui: &MainWindow) {
                 .unwrap_or(0),
         );
         ui.set_is_checking(app.is_checking() || app.asset_replacement.is_some());
+        let view = if app.asset_replacement.is_some() {
+            let status = app
+                .replacement_progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            replacement_view(&status)
+        } else {
+            ReplacementView::default()
+        };
+        ui.set_replacement(view.clone());
+        INVENTORY_CONTROLLER.with(|cell| {
+            if let Some(c) = cell.borrow().as_ref() {
+                c.window.set_replacement(view.clone())
+            }
+        });
+        MISSING_ASSETS_CONTROLLER.with(|cell| {
+            if let Some(c) = cell.borrow().as_ref() {
+                c.window.set_replacement(view)
+            }
+        });
         ui.set_show_incomplete_warning(app.show_incomplete_warning);
         ui.set_route_thumbnails_enabled(app.route_thumbnails_enabled);
     }

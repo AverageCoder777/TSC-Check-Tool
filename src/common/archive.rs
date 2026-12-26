@@ -328,15 +328,14 @@ pub fn extract_archive_member(
     let mut entry = zip
         .by_index(idx)
         .map_err(|e| crate::gettext!("Failed to read {} from archive: {}", member, e))?;
-    let mut output = BufWriter::new(
-        File::create(dest)
-            .map_err(|e| crate::gettext!("Failed to create file {}: {}", dest.display(), e))?,
-    );
+    let parent = dest.parent().ok_or("Missing destination directory")?;
+    let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     std::io::copy(&mut entry, &mut output)
         .map_err(|e| crate::gettext!("Failed to unpack file {}: {}", member, e))?;
+    output.flush().map_err(|e| e.to_string())?;
     output
-        .flush()
-        .map_err(|e| crate::gettext!("Failed to write {}: {}", dest.display(), e))?;
+        .persist_noclobber(dest)
+        .map_err(|e| format!("Cannot install {}: {}", dest.display(), e.error))?;
     Ok(())
 }
 

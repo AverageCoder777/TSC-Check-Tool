@@ -46,7 +46,6 @@ pub(crate) enum RouteScanItem {
 pub(crate) struct CheckResult {
     pub(crate) missing_assets: Vec<MissingAsset>,
     pub(crate) asset_inventory: std::sync::Arc<Vec<ReferencedAsset>>,
-    pub(crate) umlaut_assets: Vec<UmlautAsset>,
     pub(crate) conversion_errors: Vec<String>,
     pub(crate) structure_issues: Vec<String>,
     pub(crate) route_properties_warnings: Vec<String>,
@@ -68,11 +67,6 @@ pub(crate) struct ReferencedAsset {
     pub(crate) uses: Vec<AssetUse>,
     pub(crate) missing: bool,
     pub(crate) path_search: String,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct UmlautAsset {
-    pub(crate) path: String,
 }
 
 #[derive(Clone, Debug)]
@@ -214,8 +208,16 @@ impl RouteFile {
         }
     }
 
+    pub(crate) fn is_network_file(&self) -> bool {
+        self.raw_path_str()
+            .split(['/', '\\'])
+            .any(|part| part.eq_ignore_ascii_case("Networks"))
+    }
+
     pub fn is_protected_pathway(&self) -> bool {
         let path = self.raw_path_str();
+        // Archive names are relative and normally have no leading separator.
+        let path = format!("/{path}");
         contains_path_ignore_ascii_case(&path, "/networks/tracks.bin")
             || contains_path_ignore_ascii_case(&path, "/networks/track tiles/")
     }
@@ -277,6 +279,7 @@ pub(crate) struct AssetReplacementReport {
     pub(crate) replaced_instances: usize,
     pub(crate) backups: Vec<PathBuf>,
     pub(crate) replacement_asset: String,
+    pub(crate) preload_added: bool,
     pub(crate) log_file: Option<PathBuf>,
     pub(crate) log_error: Option<String>,
 }

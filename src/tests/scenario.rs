@@ -6,7 +6,8 @@ fn checks_real_route_x() {
     if !route.is_dir() {
         return;
     }
-    let result = crate::assets::check_route(&route, &rw_path.join("Assets"), false, 1, |_| {});
+    let copy = crate::assets::tests::copy_route(&route, false);
+    let result = crate::assets::check_route(copy.path(), &rw_path.join("Assets"), false, 1, |_| {});
     match result {
         Ok(r) => {
             println!(

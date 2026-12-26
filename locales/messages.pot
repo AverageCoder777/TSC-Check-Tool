@@ -895,9 +895,7 @@ msgstr ""
 
 #: .\target\i18n_src\app\app_controller.rs:656
 #, rust-format
-msgid ""
-"Replacement completed. Missing assets remaining: {0}; assets with umlauts: "
-"{1}."
+msgid "Replacement completed. Missing assets remaining: {}."
 msgstr ""
 
 #: .\target\i18n_src\app\app_controller.rs:685
@@ -3239,4 +3237,40 @@ msgid "Restore geometry?"
 msgstr ""
 
 msgid "Replace {} with {} and open it for editing? The current file will be backed up as .bak. Closing the editor will not undo this replacement."
+msgstr ""
+
+msgid "Replacement cancelled. Changes rolled back. Error in {}: {}"
+msgstr ""
+
+msgid "Select a different replacement asset."
+msgstr ""
+
+msgid "A loose file overrides this archive entry. Select the file directly: {}"
+msgstr ""
+
+msgid "Expected a SERZ blueprint in the selected asset"
+msgstr ""
+
+msgid "Checking replacement asset"
+msgstr ""
+
+msgid "Preparing and verifying files"
+msgstr ""
+
+msgid "Checking RouteProperties.xml"
+msgstr ""
+
+msgid "Saving files"
+msgstr ""
+
+msgid "Restoring originals"
+msgstr ""
+
+msgid "Replacement complete"
+msgstr ""
+
+msgid "Prepared {0}/{1}   ·   Saved {2}/{1}   ·   References {3}/{4}   ·   Backups {5}"
+msgstr ""
+
+msgid "Added {} to RouteProperties.xml"
 msgstr ""

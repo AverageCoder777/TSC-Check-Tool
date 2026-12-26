@@ -107,6 +107,21 @@ fn render_windows_and_large_inventory() {
     main.set_has_result(true);
     main.set_inventory_count(50000);
     main.set_missing_assets_count(1234);
+    if std::env::var_os("TSC_UI_SNAPSHOTS").is_some() {
+        crate::i18n::set_language(crate::i18n::Language::Ru);
+    }
+    let replacement = crate::replacement_view(&crate::assets::ReplacementStatus {
+        stage: crate::assets::ReplacementStage::Preparing,
+        file: "+000123-000045.bin".into(),
+        total: 1147,
+        prepared: 860,
+        installed: 0,
+        references: 72056,
+        expected: 90427,
+        elapsed: 12,
+        backups: 0,
+    });
+    main.set_replacement(replacement.clone());
     main.show().unwrap();
     render("main", 960, 600);
     // Simulate the native backend publishing a blue system accent on window creation.
@@ -127,6 +142,7 @@ fn render_windows_and_large_inventory() {
         calls.set(calls.get() + 1);
         row
     })));
+    inv.set_replacement(replacement.clone());
     inv.show().unwrap();
     render("inventory", 1000, 600);
     eprintln!("Slint row requests for 50,000 rows: {}", count.get());
@@ -173,7 +189,11 @@ fn render_windows_and_large_inventory() {
     settings.hide().unwrap();
     check!(IncompleteFoldersWindow, 850, 520);
     check!(ScenarioWindow, 960, 560);
-    check!(MissingAssetsWindow, 700, 400);
+    let missing = MissingAssetsWindow::new().unwrap();
+    missing.set_replacement(replacement);
+    missing.show().unwrap();
+    render("MissingAssetsWindow", 700, 400);
+    missing.hide().unwrap();
     check!(ApAssetPickerWindow, 620, 420);
     check!(RoutePropertiesWarningWindow, 600, 300);
     if std::env::var_os("TSC_UI_SNAPSHOTS").is_some() {

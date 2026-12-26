@@ -400,17 +400,22 @@ fn repro_route_check_hang() {
     let rw = PathBuf::from(r"X:\SteamLibrary\steamapps\common\RailWorks");
     let assets = rw.join("Assets");
     let start = std::time::Instant::now();
-    let res = check_route(&route, &assets, true, 8, |msg| {
+    if !route.is_dir() {
+        return;
+    }
+    let copy = crate::assets::tests::copy_route(&route, true);
+    let res = check_route(copy.path(), &assets, true, 8, |msg| {
         println!("[{:.1}s] {}", start.elapsed().as_secs_f32(), msg);
     });
     println!(
         "RESULT after {:.1}s: {:?}",
         start.elapsed().as_secs_f32(),
-        res.map(|r| (
+        res.as_ref().map(|r| (
             r.asset_inventory.len(),
             r.missing_assets.len(),
             r.conversion_errors.len(),
             r.structure_issues.len()
         ))
     );
+    res.unwrap();
 }

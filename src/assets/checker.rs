@@ -2,26 +2,22 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::iter::*;
-use regex::Regex;
 use zip::ZipArchive;
 
 use crate::assets::{
     analysis_cache::*, fuzzy::*, reference::*, replacement::asset_key,
     resolver::resolve_asset_path, scanner::*, types::classify_route_asset_type,
-    umlaut::scan_umlaut_assets,
 };
 use crate::common::domain::*;
 use crate::common::serz::{SerzNode, SerzReader};
 use crate::common::translit::*;
 
-pub type ApCache = HashMap<PathBuf, HashSet<String>>;
-type ZipCache = HashMap<PathBuf, ZipArchive<fs::File>>;
+type ArchiveNames = std::sync::Arc<HashSet<String>>;
+pub type ApCache = HashMap<PathBuf, Vec<ArchiveNames>>;
+pub(super) type ZipCache = HashMap<PathBuf, ZipArchive<fs::File>>;
 
 pub struct FileAnalysis {
     from_cache: bool,
@@ -54,72 +50,25 @@ fn analyze_route_file_with_stamp(
         .is_some_and(|extension| extension.eq_ignore_ascii_case("bin"));
 
     let bytes = match route_file {
-        RouteFile::Path(file_path) => {
-            if is_binary {
-                if fs::metadata(file_path)
-                    .map(|metadata| metadata.len())
-                    .unwrap_or(0)
-                    < 256
-                {
-                    return FileAnalysis {
-                        from_cache: false,
-                        file: route_file.clone(),
-                        stamp,
-                        uses: Vec::new(),
-                        error: None,
-                    };
-                }
-                if !may_contain_asset_reference(file_path) {
-                    return FileAnalysis {
-                        from_cache: false,
-                        file: route_file.clone(),
-                        stamp,
-                        uses: Vec::new(),
-                        error: None,
-                    };
-                }
+        RouteFile::Path(file_path) => match fs::read(file_path) {
+            Ok(data) => data,
+            Err(error) => {
+                return FileAnalysis {
+                    from_cache: false,
+                    file: route_file.clone(),
+                    stamp,
+                    uses: Vec::new(),
+                    error: Some(crate::gettext!(
+                        "{}: failed to read file: {}",
+                        file_path.display(),
+                        error
+                    )),
+                };
             }
-            match fs::read(file_path) {
-                Ok(data) => data,
-                Err(error) => {
-                    return FileAnalysis {
-                        from_cache: false,
-                        file: route_file.clone(),
-                        stamp,
-                        uses: Vec::new(),
-                        error: Some(crate::gettext!(
-                            "{}: failed to read file: {}",
-                            file_path.display(),
-                            error
-                        )),
-                    };
-                }
-            }
-        }
+        },
         RouteFile::Archive { archive, name, .. } => {
-            let min_size = is_binary.then_some(256);
-            match read_archive_member_bytes(archive, name, zip_cache, min_size) {
-                Ok(Some(data)) => {
-                    if is_binary && !may_contain_asset_reference_bytes(&data) {
-                        return FileAnalysis {
-                            from_cache: false,
-                            file: route_file.clone(),
-                            stamp,
-                            uses: Vec::new(),
-                            error: None,
-                        };
-                    }
-                    data
-                }
-                Ok(None) => {
-                    return FileAnalysis {
-                        from_cache: false,
-                        file: route_file.clone(),
-                        stamp,
-                        uses: Vec::new(),
-                        error: None,
-                    };
-                }
+            match read_archive_member_bytes(archive, name, zip_cache) {
+                Ok(data) => data,
                 Err(error) => {
                     return FileAnalysis {
                         from_cache: false,
@@ -133,6 +82,15 @@ fn analyze_route_file_with_stamp(
         }
     };
 
+    if is_binary && !may_contain_asset_reference_bytes(&bytes) {
+        return FileAnalysis {
+            from_cache: false,
+            file: route_file.clone(),
+            stamp,
+            uses: Vec::new(),
+            error: None,
+        };
+    }
     if is_binary {
         let mut reader = SerzReader::new(&bytes);
         let node = match reader.parse() {
@@ -179,8 +137,7 @@ pub(crate) fn extract_asset_references_from_serz(node: &SerzNode) -> Vec<(String
 }
 
 /// Рекурсивный обход дерева SerzNode. Контекст (транспорт/декор/лофт)
-/// определяется ближайшим ранее встреченным элементом контекста и сохраняется
-/// до перезаписи другим контекстным элементом — аналогично линейному сканированию XML.
+/// определяется ближайшим родительским элементом.
 fn walk_serz_for_blueprints(
     node: &SerzNode,
     refs: &mut Vec<(String, AssetKind)>,
@@ -247,10 +204,10 @@ fn extract_blueprint_ids(children: &[SerzNode]) -> Option<(String, String, Strin
                         for prop in ibs_children {
                             if let SerzNode::Property { name, value, .. } = prop {
                                 if provider.is_none() && name == "Provider" {
-                                    provider = Some(decode_xml_text(value.trim()));
+                                    provider = Some(value.trim().to_owned());
                                 }
                                 if product.is_none() && name == "Product" {
-                                    product = Some(decode_xml_text(value.trim()));
+                                    product = Some(value.trim().to_owned());
                                 }
                             }
                         }
@@ -261,7 +218,7 @@ fn extract_blueprint_ids(children: &[SerzNode]) -> Option<(String, String, Strin
             SerzNode::Property { name, value, .. }
                 if blueprint.is_none() && name == "BlueprintID" =>
             {
-                blueprint = Some(decode_xml_text(value.trim()));
+                blueprint = Some(value.trim().to_owned());
             }
             _ => {}
         }
@@ -304,10 +261,13 @@ fn check_bare_blueprint_children(
             && n2 == "Product"
             && n3 == "BlueprintID"
         {
-            let provider = decode_xml_text(v1.trim());
-            let product = decode_xml_text(v2.trim());
-            let blueprint = decode_xml_text(v3.trim());
-            if let Some(path) = asset_relative_path(&provider, &product, &blueprint) {
+            let provider = v1.trim().to_owned();
+            let product = v2.trim().to_owned();
+            let blueprint = v3.trim().to_owned();
+            if !provider.is_empty()
+                && !product.is_empty()
+                && let Some(path) = asset_relative_path(&provider, &product, &blueprint)
+            {
                 refs.push((path, kind));
             }
             i += 3;
@@ -321,32 +281,13 @@ fn check_bare_blueprint_children(
 fn count_asset_uses_iter(
     refs: impl IntoIterator<Item = (String, AssetKind)>,
 ) -> Vec<(String, u32, AssetKind)> {
-    struct Entry {
-        count: u32,
-        kind: AssetKind,
+    let mut counts = indexmap::IndexMap::new();
+    for (path, kind) in refs {
+        *counts.entry((path, kind)).or_insert(0u32) += 1;
     }
-
-    let iter = refs.into_iter();
-    let (lower_bound, _) = iter.size_hint();
-    let mut order = Vec::with_capacity(lower_bound);
-    let mut map: HashMap<String, Entry> = HashMap::with_capacity(lower_bound);
-
-    for (path, kind) in iter {
-        match map.get_mut(&path) {
-            Some(entry) => entry.count += 1,
-            None => {
-                order.push(path.clone());
-                map.insert(path, Entry { count: 1, kind });
-            }
-        }
-    }
-
-    order
+    counts
         .into_iter()
-        .filter_map(|path| {
-            map.remove(&path)
-                .map(|entry| (path, entry.count, entry.kind))
-        })
+        .map(|((path, kind), count)| (path, count, kind))
         .collect()
 }
 
@@ -359,46 +300,9 @@ pub fn count_asset_uses(references: Vec<AssetReference>) -> Vec<(String, u32, As
     count_asset_uses_iter(references.into_iter().map(|r| (r.path, r.kind)))
 }
 
-/// Может ли файл содержать ссылку на ассет.
-///
-/// Serz хранит имена элементов обычными строками, поэтому файл без подстроки
-/// `BlueprintID` не содержит ни одной ссылки на ассет: его конвертация в XML
-/// не нужна. При неудачном чтении файл считается подозрительным и проверяется
-/// обычным порядком.
+#[cfg(test)]
 pub fn may_contain_asset_reference(file_path: &Path) -> bool {
-    let Ok(mut file) = fs::File::open(file_path) else {
-        return true;
-    };
-    let marker = BLUEPRINT_ID_MARKER.as_bytes();
-    if marker.is_empty() {
-        return true;
-    }
-    let overlap = marker.len().saturating_sub(1);
-    const CHUNK_SIZE: usize = 64 * 1024;
-
-    let mut buf = vec![0u8; overlap + CHUNK_SIZE];
-    let mut tail_len = 0;
-
-    loop {
-        let n = match file.read(&mut buf[tail_len..tail_len + CHUNK_SIZE]) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(_) => return true,
-        };
-
-        let active_len = tail_len + n;
-        if memchr::memmem::find(&buf[..active_len], marker).is_some() {
-            return true;
-        }
-
-        if active_len >= overlap {
-            buf.copy_within(active_len - overlap..active_len, 0);
-            tail_len = overlap;
-        } else {
-            tail_len = active_len;
-        }
-    }
-    false
+    fs::read(file_path).map_or(true, |bytes| may_contain_asset_reference_bytes(&bytes))
 }
 
 pub(crate) fn check_route<F>(
@@ -413,8 +317,6 @@ where
 {
     report_progress(&crate::gettext!("Scanning route files..."));
     let collected_route_files = collect_route_files(route_path, ignore_scenarios)?;
-    let mut structure_issues =
-        validate_route_structure(route_path, assets_path, &collected_route_files);
     let mut route_files: Vec<RouteFile> = collected_route_files
         .into_iter()
         .map(RouteFile::Path)
@@ -431,6 +333,7 @@ where
         }
         route_files.push(member);
     }
+    let mut structure_issues = validate_route_structure(route_path, assets_path, &route_files);
     let is_tracks_bin = |route_file: &RouteFile| {
         route_file
             .route_name(route_path)
@@ -504,12 +407,14 @@ where
     let mut asset_names: HashMap<String, String> = HashMap::new();
     let mut conversion_errors = Vec::new();
 
+    let mut dirty = false;
     for analysis in analyses {
         if !analysis.from_cache
             && analysis.error.is_none()
             && let Some(name) = analysis.file.route_name(route_path)
             && let Some(stamp) = analysis.stamp
         {
+            dirty = true;
             cache.put(
                 name,
                 CachedFile {
@@ -522,6 +427,9 @@ where
         let tile_search = tile.to_lowercase();
         let source_file_search = analysis.file.display().to_lowercase();
         for (asset, count, kind) in analysis.uses {
+            if kind.is_vehicle() {
+                continue;
+            }
             let key = asset_key(&asset);
             asset_names
                 .entry(key.clone())
@@ -554,8 +462,10 @@ where
         .filter_map(|path| path.route_name(route_path))
         .map(|name| (name, ()))
         .collect();
-    cache.retain(&current_files);
-    if let Err(error) = cache.save(route_path) {
+    let removed = cache.retain(&current_files);
+    if (dirty || removed)
+        && let Err(error) = cache.save(route_path)
+    {
         structure_issues.push(crate::gettext!("Failed to save check cache: {}", error));
     }
 
@@ -563,8 +473,16 @@ where
         "Unique links: {0}. Searching for .ap archives...",
         asset_uses.len(),
     ));
-    let product_dirs: HashSet<PathBuf> = asset_uses
-        .keys()
+    let absent: HashSet<&str> = pool.install(|| {
+        asset_uses
+            .par_iter()
+            .filter_map(|(path, _)| {
+                (!assets_path.join(path.replace('/', "\\")).is_file()).then_some(path.as_str())
+            })
+            .collect()
+    });
+    let product_dirs: HashSet<PathBuf> = absent
+        .iter()
         .filter_map(|relative_asset| {
             let mut parts = relative_asset.split('/');
             let (Some(provider), Some(product), Some(_)) =
@@ -572,10 +490,6 @@ where
             else {
                 return None;
             };
-            let exact = assets_path.join(relative_asset.replace('/', "\\"));
-            if exact.is_file() {
-                return None;
-            }
             Some(assets_path.join(provider).join(product))
         })
         .collect();
@@ -583,21 +497,14 @@ where
     let (ap_cache, archive_errors) = scan_product_ap_archives(&product_dirs, &pool)?;
     structure_issues.extend(archive_errors);
 
-    report_progress(&crate::gettext!("Checking for umlauts..."));
-    let inventory_seed: Vec<&str> = asset_uses
-        .keys()
-        .map(|path| asset_names.get(path).unwrap_or(path).as_str())
-        .collect();
-    let (umlaut_assets, umlaut_errors) =
-        scan_umlaut_assets(&inventory_seed, assets_path, max_concurrent_serz)?;
-    conversion_errors.extend(umlaut_errors);
-    conversion_errors.sort();
     let mut route_properties_warnings: Vec<String> = Vec::new();
-    if let Ok(route_properties_text) = read_route_properties_text(route_path) {
-        let declared_pairs: HashSet<(String, String)> = parse_preload_pairs(&route_properties_text)
-            .into_iter()
-            .map(|(p, pr)| (p.to_lowercase(), pr.to_lowercase()))
-            .collect();
+    if let Ok((_, bytes)) = read_route_properties(route_path) {
+        let route_properties_text = crate::routes::decode_xml_bytes(&bytes);
+        let declared_pairs: HashSet<(String, String)> =
+            super::preload::pairs(&route_properties_text)
+                .into_iter()
+                .map(|(p, pr)| (p.to_lowercase(), pr.to_lowercase()))
+                .collect();
         const SKIPPED_PROVIDER_PRODUCT: &[(&str, &str)] = &[("kuju", "railsimulatorcore")];
         let mut used_pairs: HashSet<(String, String)> = HashSet::new();
         for relative_asset in asset_uses.keys() {
@@ -625,10 +532,15 @@ where
         }
     }
 
+    let unresolved: HashSet<String> = absent
+        .into_iter()
+        .filter(|path| !asset_exists_in_ap_cache(assets_path, path, &ap_cache))
+        .map(str::to_owned)
+        .collect();
     let (missing_assets, asset_inventory) = resolve_missing_and_corrupted(
         asset_uses,
         &asset_names,
-        &ap_cache,
+        &unresolved,
         assets_path,
         &mut structure_issues,
     );
@@ -636,7 +548,6 @@ where
     Ok(CheckResult {
         missing_assets,
         asset_inventory: asset_inventory.into(),
-        umlaut_assets,
         conversion_errors,
         structure_issues,
         route_properties_warnings,
@@ -676,95 +587,53 @@ fn route_properties_exists(route_path: &Path) -> bool {
     false
 }
 
-/// Читает RouteProperties.xml с диска или из .ap-архива, декодируя
-/// UTF-8/UTF-16 (с BOM) через crate::routes::decode_xml_bytes.
-fn read_route_properties_text(route_path: &Path) -> Result<String, String> {
-    let properties_path = route_path.join("RouteProperties.xml");
-    if let Ok(data) = fs::read(&properties_path) {
-        return Ok(crate::routes::decode_xml_bytes(&data));
+/// Resolve the same loose override or archive member for scanning and editing.
+pub(super) fn read_route_properties(route_path: &Path) -> Result<(RouteFile, Vec<u8>), String> {
+    let path = route_path.join("RouteProperties.xml");
+    match fs::read(&path) {
+        Ok(bytes) => return Ok((RouteFile::Path(path), bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
     }
-    let entries = fs::read_dir(route_path)
-        .map_err(|error| crate::gettext!("failed to read {}: {}", route_path.display(), error))?;
-    for entry in entries {
-        let entry = entry
-            .map_err(|error| crate::gettext!("Read failure {}: {}", route_path.display(), error))?;
-        let archive_path = entry.path();
-        if !is_ap_archive(&archive_path) {
-            continue;
-        }
-        let Ok(file) = fs::File::open(&archive_path) else {
-            continue;
-        };
-        let Ok(mut archive) = ZipArchive::new(file) else {
-            continue;
-        };
-        let found_name = archive
+    let mut archives = fs::read_dir(route_path)
+        .map_err(|e| e.to_string())?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    archives.sort();
+    for archive in archives.into_iter().filter(|p| is_ap_archive(p)) {
+        let file = fs::File::open(&archive).map_err(|e| e.to_string())?;
+        let mut zip = ZipArchive::new(file).map_err(|e| e.to_string())?;
+        let name = zip
             .file_names()
             .flatten()
-            .find(|raw_name| {
-                !raw_name.ends_with(['/', '\\'])
-                    && raw_name
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or_default()
-                        .eq_ignore_ascii_case("RouteProperties.xml")
-            })
-            .map(|name| name.into_owned());
-
-        if let Some(member_name) = found_name
-            && let Ok(mut member) = archive.by_name(&member_name)
-        {
+            .find(|raw| raw.eq_ignore_ascii_case("RouteProperties.xml"))
+            .map(|n| n.into_owned());
+        if let Some(name) = name {
+            let mut member = zip.by_name(&name).map_err(|e| e.to_string())?;
+            if crate::routes::is_suspicious_archive_member(member.size(), member.compressed_size())
+            {
+                return Err("Unexpected RouteProperties.xml size".into());
+            }
             let mut bytes = Vec::new();
-            if member.read_to_end(&mut bytes).is_ok() {
-                return Ok(crate::routes::decode_xml_bytes(&bytes));
-            }
+            member.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            return Ok((
+                RouteFile::Archive {
+                    archive,
+                    name,
+                    stamp: None,
+                },
+                bytes,
+            ));
         }
     }
-    Err("RouteProperties.xml not found".to_owned())
-}
-
-/// Извлекает пары (Provider, Product) из блоков
-/// `<RBlueprintSetPreLoad>...</RBlueprintSetPreLoad>`.
-fn parse_preload_pairs(xml: &str) -> HashSet<(String, String)> {
-    static RE_PRELOAD: OnceLock<Regex> = OnceLock::new();
-    static RE_PROVIDER: OnceLock<Regex> = OnceLock::new();
-    static RE_PRODUCT: OnceLock<Regex> = OnceLock::new();
-
-    let preload_re = RE_PRELOAD.get_or_init(|| {
-        Regex::new(r"(?is)<RBlueprintSetPreLoad\b[^>]*>(.*?)</RBlueprintSetPreLoad\s*>")
-            .expect("valid regex")
-    });
-    let provider_re = RE_PROVIDER.get_or_init(|| {
-        Regex::new(r"(?is)<Provider\b[^>]*>(.*?)</Provider\s*>").expect("valid regex")
-    });
-    let product_re = RE_PRODUCT.get_or_init(|| {
-        Regex::new(r"(?is)<Product\b[^>]*>(.*?)</Product\s*>").expect("valid regex")
-    });
-
-    let mut pairs = HashSet::new();
-    for preload_cap in preload_re.captures_iter(xml) {
-        let block = preload_cap.get(1).map(|c| c.as_str()).unwrap_or("");
-        let providers = provider_re
-            .captures_iter(block)
-            .filter_map(|c| c.get(1))
-            .map(|m| decode_xml_text(m.as_str().trim()));
-        let products = product_re
-            .captures_iter(block)
-            .filter_map(|c| c.get(1))
-            .map(|m| decode_xml_text(m.as_str().trim()));
-        for (p, pr) in providers.zip(products) {
-            if !p.is_empty() && !pr.is_empty() {
-                pairs.insert((p, pr));
-            }
-        }
-    }
-    pairs
+    Err(crate::gettext!("RouteProperties.xml not found"))
 }
 
 pub(crate) fn validate_route_structure(
     route_path: &Path,
     assets_path: &Path,
-    files: &[PathBuf],
+    files: &[RouteFile],
 ) -> Vec<String> {
     let mut issues = Vec::new();
     if !route_properties_exists(route_path) {
@@ -797,7 +666,7 @@ pub(crate) fn validate_route_structure(
 
 struct ProductApScan {
     dir: PathBuf,
-    files: HashSet<String>,
+    files: Vec<ArchiveNames>,
     errors: Vec<String>,
 }
 
@@ -825,7 +694,7 @@ pub(crate) fn scan_product_ap_archives(
 }
 
 fn scan_single_product_dir(product_dir: &Path) -> Result<ProductApScan, String> {
-    let mut files = HashSet::new();
+    let mut files = Vec::new();
     let mut errors = Vec::new();
 
     let entries = match fs::read_dir(product_dir) {
@@ -851,8 +720,12 @@ fn scan_single_product_dir(product_dir: &Path) -> Result<ProductApScan, String> 
         .map(|entry| entry.path())
         .filter(|path| is_ap_archive(path))
     {
-        if let Err(error) = read_ap_archive_files(&archive_path, &mut files) {
-            errors.push(error);
+        if crate::common::archive::is_academy_marker(&archive_path) {
+            continue;
+        }
+        match read_ap_archive_files(&archive_path) {
+            Ok(names) => files.push(names),
+            Err(error) => errors.push(error),
         }
     }
 
@@ -868,7 +741,21 @@ fn is_ap_archive(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("ap"))
 }
 
-fn read_ap_archive_files(archive_path: &Path, files: &mut HashSet<String>) -> Result<(), String> {
+fn read_ap_archive_files(archive_path: &Path) -> Result<ArchiveNames, String> {
+    use std::sync::{LazyLock, Mutex};
+    type Index = HashMap<PathBuf, (std::time::SystemTime, u64, ArchiveNames)>;
+    static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(Default::default);
+    let stamp = fs::metadata(archive_path)
+        .ok()
+        .and_then(|m| Some((m.modified().ok()?, m.len())));
+    if let Some(stamp) = stamp
+        && let Ok(cache) = INDEX.lock()
+        && let Some((mtime, len, names)) = cache.get(archive_path)
+        && (*mtime, *len) == stamp
+    {
+        return Ok(names.clone());
+    }
+    let mut files = HashSet::new();
     let archive_file = fs::File::open(archive_path).map_err(|error| {
         crate::gettext!(
             "Failed to open archive {}: {}",
@@ -887,7 +774,16 @@ fn read_ap_archive_files(archive_path: &Path, files: &mut HashSet<String>) -> Re
     for name in archive.file_names().flatten() {
         files.insert(name.replace('/', "\\").trim().to_lowercase());
     }
-    Ok(())
+    let names = ArchiveNames::new(files);
+    if let Some((mtime, len)) = stamp
+        && let Ok(mut cache) = INDEX.lock()
+    {
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(archive_path.to_owned(), (mtime, len, names.clone()));
+    }
+    Ok(names)
 }
 
 fn asset_exists_in_ap_cache(assets_path: &Path, relative_asset: &str, ap_cache: &ApCache) -> bool {
@@ -896,41 +792,29 @@ fn asset_exists_in_ap_cache(assets_path: &Path, relative_asset: &str, ap_cache: 
         return false;
     }
     let product_dir = assets_path.join(parts[0]).join(parts[1]);
-    let Some(files) = ap_cache.get(&product_dir) else {
+    let Some(archives) = ap_cache.get(&product_dir) else {
         return false;
     };
 
+    let contains = |key: &str| archives.iter().any(|files| files.contains(key));
     let inner_path = parts[2..].join("\\").to_lowercase();
     let product_path = parts[1..].join("\\").to_lowercase();
     let full_path = relative_asset.replace('/', "\\").to_lowercase();
 
-    let mut variants = Vec::with_capacity(18);
-    for base in [inner_path, product_path, full_path] {
-        variants.push(replace_broken_characters(&base, "ss"));
-        variants.push(replace_broken_characters(&base, "ß"));
-        variants.push(base);
+    if contains(&inner_path) || contains(&product_path) || contains(&full_path) {
+        return true;
     }
-
-    let base_len = variants.len();
-    for i in 0..base_len {
-        let variant = &variants[i];
-        if !variant.ends_with(".tgpcdx")
-            && !variant.ends_with(".geopcdx")
-            && !variant.ends_with(".bin")
-        {
-            variants.push(format!("{variant}.tgpcdx"));
-        }
-    }
-
-    variants
-        .iter()
-        .any(|variant| files.contains(variant.trim()))
+    has_broken_character(relative_asset)
+        && [inner_path, product_path, full_path].iter().any(|base| {
+            contains(&replace_broken_characters(base, "ss"))
+                || contains(&replace_broken_characters(base, "ß"))
+        })
 }
 
 pub(crate) fn resolve_missing_and_corrupted(
     asset_uses: HashMap<String, Vec<AssetUse>>,
     asset_names: &HashMap<String, String>,
-    ap_cache: &ApCache,
+    unresolved: &HashSet<String>,
     assets_path: &Path,
     structure_issues: &mut Vec<String>,
 ) -> (Vec<MissingAsset>, Vec<ReferencedAsset>) {
@@ -938,43 +822,27 @@ pub(crate) fn resolve_missing_and_corrupted(
     let mut missing_assets = Vec::new();
 
     for (relative_asset, uses) in asset_uses {
-        if uses.iter().any(|usage| usage.kind.is_vehicle()) {
-            continue;
-        }
         let display_path = asset_names
             .get(&relative_asset)
             .cloned()
             .unwrap_or_else(|| relative_asset.clone());
-        let full_asset_path = match resolve_asset_path(assets_path, &relative_asset) {
-            Ok(path) => path,
-            Err(error) => {
-                structure_issues.push(error);
-                None
-            }
-        };
-
-        let (is_in_archive, resolved_disk_path, suggested_repair, is_corrupted) =
-            if let Some(exact_path) = full_asset_path {
-                (false, Some(exact_path), None, false)
-            } else if asset_exists_in_ap_cache(assets_path, &relative_asset, ap_cache) {
-                (true, None, None, false)
-            } else if let Some((fuzzy_disk_path, relative_repair)) =
-                fuzzy_resolve_disk_path(assets_path, &relative_asset)
-            {
-                let query_corrupted = has_corrupted_or_nonascii(&relative_asset);
-                let umlaut_folded_equivalent = !relative_asset.is_ascii()
-                    && normalize_fuzzy_segment(&relative_asset)
-                        == normalize_fuzzy_segment(&relative_repair);
-                if query_corrupted || umlaut_folded_equivalent {
-                    (false, Some(fuzzy_disk_path), Some(relative_repair), true)
-                } else {
-                    (false, None, None, false)
+        let mut is_missing = unresolved.contains(&relative_asset);
+        let mut suggested_repair = None;
+        if is_missing {
+            match resolve_asset_path(assets_path, &relative_asset) {
+                Ok(Some(_)) => is_missing = false,
+                Err(error) => structure_issues.push(error),
+                Ok(None) if has_corrupted_or_nonascii(&relative_asset) => {
+                    if let Some((_, repair)) = fuzzy_resolve_disk_path(assets_path, &relative_asset)
+                    {
+                        suggested_repair = Some(repair);
+                        is_missing = false;
+                    }
                 }
-            } else {
-                (false, None, None, false)
-            };
-
-        let is_missing = !is_in_archive && resolved_disk_path.is_none() && !is_corrupted;
+                Ok(None) => {}
+            }
+        }
+        let is_corrupted = suggested_repair.is_some();
         if is_missing || is_corrupted {
             missing_assets.push(MissingAsset {
                 path: display_path.clone(),
@@ -1004,12 +872,11 @@ fn may_contain_asset_reference_bytes(bytes: &[u8]) -> bool {
     marker.is_empty() || memchr::memmem::find(bytes, marker).is_some()
 }
 
-fn read_archive_member_bytes(
+pub(super) fn read_archive_member_bytes(
     archive_path: &Path,
     member_name: &str,
     zip_cache: &mut ZipCache,
-    skip_if_smaller_than: Option<u64>,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Vec<u8>, String> {
     let zip = match zip_cache.entry(archive_path.to_path_buf()) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => {
@@ -1041,12 +908,9 @@ fn read_archive_member_bytes(
         )
     })?;
 
-    if let Some(min_size) = skip_if_smaller_than
-        && member.size() < min_size
-    {
-        return Ok(None);
+    if crate::routes::is_suspicious_archive_member(member.size(), member.compressed_size()) {
+        return Err(format!("Unexpected archive member size: {member_name}"));
     }
-
     let mut bytes = Vec::with_capacity(member.size().min(64 * 1024 * 1024) as usize);
     member.read_to_end(&mut bytes).map_err(|error| {
         crate::gettext!(
@@ -1056,5 +920,5 @@ fn read_archive_member_bytes(
             error
         )
     })?;
-    Ok(Some(bytes))
+    Ok(bytes)
 }

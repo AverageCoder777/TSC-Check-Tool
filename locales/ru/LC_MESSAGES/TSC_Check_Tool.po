@@ -908,12 +908,8 @@ msgstr ""
 
 #: .\target\i18n_src\app\app_controller.rs:656
 #, rust-format
-msgid ""
-"Replacement completed. Missing assets remaining: {0}; assets with umlauts: "
-"{1}."
-msgstr ""
-"Замена завершена. Осталось отсутствующих элементов: {0}; элементов с "
-"умляутами: {1}."
+msgid "Replacement completed. Missing assets remaining: {}."
+msgstr "Замена завершена. Осталось отсутствующих объектов: {}."
 
 #: .\target\i18n_src\app\app_controller.rs:685
 msgid "Failed to obtain scanning routes result"
@@ -3360,3 +3356,39 @@ msgstr "Восстановить геометрию?"
 
 msgid "Replace {} with {} and open it for editing? The current file will be backed up as .bak. Closing the editor will not undo this replacement."
 msgstr "Заменить {} копией из {} и открыть для редактирования? Текущий файл сохранится в .bak. Закрытие редактора не отменит замену."
+
+msgid "Replacement cancelled. Changes rolled back. Error in {}: {}"
+msgstr "Замена отменена. Исходные файлы восстановлены. Ошибка в {}: {}"
+
+msgid "Select a different replacement asset."
+msgstr "Выберите другой объект для замены."
+
+msgid "A loose file overrides this archive entry. Select the file directly: {}"
+msgstr "Файл на диске имеет приоритет над архивом. Выберите его напрямую: {}"
+
+msgid "Expected a SERZ blueprint in the selected asset"
+msgstr "В выбранном файле не найден корректный объект SERZ"
+
+msgid "Checking replacement asset"
+msgstr "Проверка нового объекта"
+
+msgid "Preparing and verifying files"
+msgstr "Подготовка и проверка файлов"
+
+msgid "Checking RouteProperties.xml"
+msgstr "Проверка RouteProperties.xml"
+
+msgid "Saving files"
+msgstr "Сохранение файлов"
+
+msgid "Restoring originals"
+msgstr "Восстановление исходных файлов"
+
+msgid "Replacement complete"
+msgstr "Замена завершена"
+
+msgid "Prepared {0}/{1}   ·   Saved {2}/{1}   ·   References {3}/{4}   ·   Backups {5}"
+msgstr "Готово {0}/{1}   ·   Записано {2}/{1}   ·   Ссылок {3}/{4}   ·   Копий {5}"
+
+msgid "Added {} to RouteProperties.xml"
+msgstr "В RouteProperties.xml добавлен пакет {}"

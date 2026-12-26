@@ -553,19 +553,7 @@ impl InventoryController {
                     .unwrap_or_else(|_| normalize_rel_slashes(&picked.to_string_lossy()));
 
                 let asset_type = classify_route_asset_type(&asset.path, &asset.uses);
-                let uses: Vec<_> = asset
-                    .uses
-                    .into_iter()
-                    .filter(|u| {
-                        !u.source_file_search.contains("tracks.bin")
-                            && !u.source_file_search.contains("/networks/")
-                            && !u.source_file_search.contains("\\networks\\")
-                    })
-                    .collect();
-                if uses.is_empty() {
-                    return;
-                }
-
+                let uses = asset.uses;
                 let missing = MissingAsset {
                     path: asset.path,
                     uses,
