@@ -1672,6 +1672,8 @@ export component RoutePropertiesWarningWindow inherits AppWindow {
     in property <[string]> warnings: [];
     callback close-warning();
     callback copy-warnings();
+    callback add-missing();
+    in property <string> save-error;
 
     VerticalBox {
         padding: 6px;
@@ -1742,7 +1744,18 @@ export component RoutePropertiesWarningWindow inherits AppWindow {
             }
         }
 
+        if root.save-error != "": Text {
+            text: root.save-error;
+            color: #fca5a5;
+            wrap: word-wrap;
+        }
+
         HorizontalLayout {
+            spacing: 6px;
+            Button {
+                text: @tr("Add all to RouteProperties.xml");
+                clicked => { root.add-missing(); }
+            }
             Button {
                 text: @tr("MissingAssetsWindow" => "Copy all list");
                 clicked => { root.copy-warnings(); }

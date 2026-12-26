@@ -883,7 +883,7 @@ fn preload_preserves_encoding_comments_ids_and_existing_pairs() {
         assert!(xml.contains("Ä &amp; B"));
         assert!(xml.contains("<!-- <RBlueprintSetPreLoad/> -->"));
         assert!(!xml.replace("\r\n", "").contains('\n'));
-        assert_eq!(super::preload::pairs(&xml).len(), 2);
+        assert_eq!(super::preload::pairs(&xml).unwrap().len(), 2);
         assert!(super::preload::add(&next, "P", "ä & b").unwrap().is_none());
     }
 }
@@ -913,7 +913,11 @@ fn preload_merges_with_replacement_in_properties() {
     let result = std::fs::read_to_string(properties).unwrap();
     assert!(result.contains("new.xml"));
     assert!(report.preload_added);
-    assert!(super::preload::pairs(&result).contains(&("Q".into(), "Y".into())));
+    assert!(
+        super::preload::pairs(&result)
+            .unwrap()
+            .contains(&("Q".into(), "Y".into()))
+    );
 }
 
 #[test]
@@ -988,4 +992,89 @@ fn invalid_properties_abort_before_any_write() {
     );
     assert_eq!(std::fs::read(tile).unwrap(), tiny_bin());
     assert!(!r.join("RouteProperties.xml.bak1").exists());
+}
+
+#[test]
+fn missing_products_batch_preserves_edits_and_makes_one_backup() {
+    let (_tmp, route, assets) = route_fixture();
+    std::fs::write(route.join("Scenery/a.bin"), tiny_bin()).unwrap();
+    let check = super::check_route(&route, &assets, true, 2, |_| {}).unwrap();
+    assert_eq!(check.route_properties_warnings, [("P".into(), "X".into())]);
+    let path = route.join("RouteProperties.xml");
+    let original =
+        "\u{feff}<cRouteProperties><!--edited--><RBlueprintSetPreLoad/></cRouteProperties>";
+    std::fs::write(&path, original).unwrap();
+    let mut pairs = check.route_properties_warnings;
+    pairs.push(("p".into(), "x".into()));
+    pairs.push(("Other".into(), "A & B".into()));
+    assert_eq!(super::add_missing_products(&route, &pairs).unwrap(), 2);
+    assert_eq!(
+        std::fs::read_to_string(route.join("RouteProperties.xml.bak1")).unwrap(),
+        original
+    );
+    let xml = std::fs::read_to_string(&path).unwrap();
+    assert!(xml.starts_with("\u{feff}<cRouteProperties><!--edited-->"));
+    assert!(xml.contains("d:id=\"1\"") && xml.contains("d:id=\"2\""));
+    assert!(xml.contains("A &amp; B"));
+    assert_eq!(super::add_missing_products(&route, &pairs).unwrap(), 0);
+    assert!(!route.join("RouteProperties.xml.bak2").exists());
+    assert!(
+        super::check_route(&route, &assets, true, 2, |_| {})
+            .unwrap()
+            .route_properties_warnings
+            .is_empty()
+    );
+}
+
+#[test]
+fn missing_products_create_loose_override_only() {
+    let (_tmp, route, assets) = route_fixture();
+    std::fs::remove_file(route.join("RouteProperties.xml")).unwrap();
+    let ap = route.join("MainContent.ap");
+    archive(
+        &ap,
+        &[
+            ("RouteProperties.xml", b"<cRouteProperties/>"),
+            ("Scenery/a.bin", &tiny_bin()),
+        ],
+    );
+    let bytes = std::fs::read(&ap).unwrap();
+    let check = super::check_route(&route, &assets, true, 2, |_| {}).unwrap();
+    assert_eq!(
+        super::add_missing_products(&route, &check.route_properties_warnings).unwrap(),
+        1
+    );
+    assert_eq!(std::fs::read(ap).unwrap(), bytes);
+    assert!(route.join("RouteProperties.xml").is_file());
+    assert!(
+        super::check_route(&route, &assets, true, 2, |_| {})
+            .unwrap()
+            .route_properties_warnings
+            .is_empty()
+    );
+}
+
+#[test]
+fn broken_properties_report_issue_without_false_warnings_or_writes() {
+    let (_tmp, route, assets) = route_fixture();
+    std::fs::write(route.join("Scenery/a.bin"), tiny_bin()).unwrap();
+    let path = route.join("RouteProperties.xml");
+    for xml in [
+        "<cRouteProperties>",
+        "<root/>",
+        "<cRouteProperties><RBlueprintSetPreLoad/><RBlueprintSetPreLoad/></cRouteProperties>",
+    ] {
+        std::fs::write(&path, xml).unwrap();
+        let check = super::check_route(&route, &assets, true, 2, |_| {}).unwrap();
+        assert!(check.route_properties_warnings.is_empty());
+        assert!(
+            check
+                .structure_issues
+                .iter()
+                .any(|e| e.contains("RouteProperties.xml"))
+        );
+        assert!(super::add_missing_products(&route, &[("P".into(), "X".into())]).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), xml);
+        assert!(!route.join("RouteProperties.xml.bak1").exists());
+    }
 }

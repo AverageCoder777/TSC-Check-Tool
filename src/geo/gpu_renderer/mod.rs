@@ -374,13 +374,12 @@ impl GpuRenderer {
         camera: super::viewer3d::Camera,
         radius: f32,
     ) -> Result<(u32, u32, Vec<u8>), String> {
-        let width = camera.width.clamp(1, self.max_render_dimension);
-        let height = camera.height.clamp(1, self.max_render_dimension);
+        let (width, height) = camera.render_size(self.max_render_dimension);
         self.ensure_render_targets(width, height);
 
         let aspect = width as f32 / height as f32;
         let matrices = camera.compute_matrices(aspect, radius);
-        let eye = matrices.eye;
+        let axis = camera.basis().0;
         let camera_uniform = CameraUniform {
             view_projection: matrices.view_projection.to_cols_array(),
         };
@@ -392,8 +391,8 @@ impl GpuRenderer {
 
         // Sort blended submeshes back-to-front relative to the camera.
         self.blended_order.sort_unstable_by(|&a, &b| {
-            let da = (self.draws[a].center - eye).length_squared();
-            let db = (self.draws[b].center - eye).length_squared();
+            let da = (matrices.eye - self.draws[a].center).dot(axis);
+            let db = (matrices.eye - self.draws[b].center).dot(axis);
             db.total_cmp(&da)
         });
 

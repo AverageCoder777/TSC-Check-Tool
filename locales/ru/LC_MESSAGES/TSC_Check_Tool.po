@@ -3392,3 +3392,97 @@ msgstr "Готово {0}/{1}   ·   Записано {2}/{1}   ·   Ссылок
 
 msgid "Added {} to RouteProperties.xml"
 msgstr "В RouteProperties.xml добавлен пакет {}"
+
+msgctxt "TextureViewerWindow"
+msgid "Use filename"
+msgstr "Из имени файла"
+
+msgctxt "TextureViewerWindow"
+msgid "Revert"
+msgstr "Отменить"
+
+msgctxt "TextureViewerWindow"
+msgid "Alpha"
+msgstr "Альфа"
+
+msgctxt "TextureViewerWindow"
+msgid "BG: Checker"
+msgstr "Фон: Шахматный"
+
+msgctxt "TextureViewerWindow"
+msgid "Working…"
+msgstr "Обработка…"
+
+msgctxt "TextureViewerWindow"
+msgid "Restore"
+msgstr "Восстановить"
+
+msgctxt "GeoViewerWindow"
+msgid "Unlit"
+msgstr "Без освещения"
+
+msgctxt "GeoViewerWindow"
+msgid "Orbit"
+msgstr "Свободный вид"
+
+msgctxt "GeoViewerWindow"
+msgid "Front"
+msgstr "Спереди"
+
+msgctxt "GeoViewerWindow"
+msgid "Back"
+msgstr "Сзади"
+
+msgctxt "GeoViewerWindow"
+msgid "Left"
+msgstr "Слева"
+
+msgctxt "GeoViewerWindow"
+msgid "Right"
+msgstr "Справа"
+
+msgctxt "GeoViewerWindow"
+msgid "Top"
+msgstr "Сверху"
+
+msgctxt "GeoViewerWindow"
+msgid "Bottom"
+msgstr "Снизу"
+
+msgctxt "GeoViewerWindow"
+msgid "Orthographic"
+msgstr "Ортографическая проекция"
+
+msgctxt "GeoViewerWindow"
+msgid "Open texture"
+msgstr "Открыть текстуру"
+
+msgctxt "GeoViewerWindow"
+msgid "Click to select"
+msgstr "Щелчок: выбор"
+
+msgctxt "GeoViewerWindow"
+msgid "Loading model…"
+msgstr "Загрузка модели…"
+
+msgid "Texture changed on disk. Reopen the file."
+msgstr "Текстура изменилась на диске. Откройте файл заново."
+
+msgid "Restored from {}"
+msgstr "Восстановлено из {}"
+
+msgid "Restore {}? The current file will be backed up first."
+msgstr "Восстановить из {}? Текущая версия будет сохранена в новой резервной копии."
+
+msgid "Restore .bak"
+msgstr "Восстановить копию"
+
+msgctxt "RoutePropertiesWarningWindow"
+msgid "Add all to RouteProperties.xml"
+msgstr "Добавить все в RouteProperties.xml"
+
+msgid "Check the route again before saving."
+msgstr "Перед сохранением повторите проверку маршрута."
+
+msgid "Products added to RouteProperties.xml: {}"
+msgstr "Добавлено продуктов в RouteProperties.xml: {}"

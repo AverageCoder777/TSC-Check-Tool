@@ -48,7 +48,8 @@ pub(crate) struct CheckResult {
     pub(crate) asset_inventory: std::sync::Arc<Vec<ReferencedAsset>>,
     pub(crate) conversion_errors: Vec<String>,
     pub(crate) structure_issues: Vec<String>,
-    pub(crate) route_properties_warnings: Vec<String>,
+    pub(crate) checked_route: PathBuf,
+    pub(crate) route_properties_warnings: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]

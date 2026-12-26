@@ -103,7 +103,7 @@ pub fn tgpcdx_dds_compression(fmt: &str) -> DdsCompression {
         DdsCompression::Dxt5
     } else if has("EXPL_ALPHA") || has("DXT3") || has("BC2") {
         DdsCompression::Dxt3
-    } else if has("COMPRESSED") || has("DXT1") || has("BC1") {
+    } else if (has("COMPRESSED") && !has("UNCOMPRESSED")) || has("DXT1") || has("BC1") {
         DdsCompression::Dxt1
     } else if has("BGRA") {
         DdsCompression::Bgra8888

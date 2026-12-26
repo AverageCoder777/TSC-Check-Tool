@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::decode::{ChannelMode, expand_and_sort_mips};
+use super::decode::{ChannelMode, decode_mip_to_rgba};
 use super::format::{
     DdsCompression, format_label_and_dds_name, mip_level_bytes, tgpcdx_dds_compression,
 };
@@ -56,25 +56,75 @@ struct RawInspectStats {
     total_blob_bytes: u64,
 }
 
-/// Однопроходная загрузка мипмапов и метаданных (1 парсинг SERZ вместо 2, без XML).
+pub(super) fn texture_at(root: &mut SerzNode, index: usize) -> Result<&mut SerzNode, String> {
+    fn visit<'a>(node: &'a mut SerzNode, skip: &mut usize) -> Option<&'a mut SerzNode> {
+        if matches!(node, SerzNode::Element {name,..} if name == "cHcTexture") {
+            if *skip == 0 {
+                return Some(node);
+            }
+            *skip -= 1;
+        }
+        let SerzNode::Element { children, .. } = node else {
+            return None;
+        };
+        children.iter_mut().find_map(|child| visit(child, skip))
+    }
+    visit(root, &mut { index }).ok_or_else(|| "Texture index out of range".into())
+}
+
 pub(super) fn load_tgpcdx_bundle(
     data: &[u8],
     path: Option<&Path>,
-) -> Result<(Vec<ImageMip>, Option<TextureInfo>), String> {
-    if data.starts_with(b"SERZ") {
-        let mut reader = SerzReader::new(data);
-        let mut root = reader
+    index: usize,
+) -> Result<(Vec<ImageMip>, Option<TextureInfo>, Vec<String>), String> {
+    let mut root = if data.starts_with(b"SERZ") {
+        SerzReader::new(data)
             .parse()
-            .map_err(|e| crate::gettext!("serz parse: {}", e))?;
-        let info = inspect_serz_node(&root, data.len() as u64, path).ok();
-        let mut mips = Vec::new();
-        collect_serz_image_mips_owned(&mut root, &mut mips)?;
-        return Ok((expand_and_sort_mips(mips), info));
+            .map_err(|e| crate::gettext!("serz parse: {}", e))?
+    } else {
+        let xml = std::str::from_utf8(data).map_err(|e| e.to_string())?;
+        if count_c_hc_textures(xml) <= 1 && index == 0 {
+            let info = inspect_tgpcdx_with_path(data, path).ok();
+            let labels = vec![info.as_ref().map(|i| i.name.clone()).unwrap_or_default()];
+            return Ok((
+                super::decode::prepare_mips(image_mips_from_bytes(data)?)?,
+                info,
+                labels,
+            ));
+        }
+        SerzNode::from_xml_str(xml)?.0
+    };
+    let mut labels: Vec<_> = super::serz_parse::find_all_elements(&root, "cHcTexture")
+        .iter()
+        .map(|node| {
+            let SerzNode::Element { children, .. } = node else {
+                unreachable!()
+            };
+            find_name_property(children).unwrap_or_default().to_owned()
+        })
+        .collect();
+    let group_stats = if labels.len() > 1 {
+        let mut stats = RawInspectStats::default();
+        collect_serz_stats(&root, &mut stats);
+        Some(stats)
+    } else {
+        None
+    };
+    let node = if labels.is_empty() && index == 0 {
+        labels.push(String::new());
+        &mut root
+    } else {
+        texture_at(&mut root, index)?
+    };
+    let mut info = inspect_serz_node(node, data.len() as u64, path)?;
+    info.texture_count = labels.len() as u32;
+    if let Some(stats) = group_stats {
+        info.total_blob_bytes = stats.total_blob_bytes;
+        info.header_bytes = info.file_size_bytes.saturating_sub(info.total_blob_bytes);
     }
-
-    let info = inspect_tgpcdx_with_path(data, path).ok();
-    let mips = expand_and_sort_mips(image_mips_from_bytes(data)?);
-    Ok((mips, info))
+    let mut mips = Vec::new();
+    collect_serz_image_mips_owned(node, &mut mips)?;
+    Ok((super::decode::prepare_mips(mips)?, Some(info), labels))
 }
 
 /// Вариант с указанием пути на диске: позволяет сверить имя и проверить .bak.
@@ -337,9 +387,11 @@ pub fn validate_and_normalize_internal_name(name: &str) -> Result<String, String
         ));
     }
 
-    if trimmed
-        .bytes()
-        .any(|b| b.is_ascii_control() || matches!(b, b'"' | b'<' | b'>'))
+    if trimmed.ends_with(['/', '\\'])
+        || trimmed.split(['/', '\\']).any(|s| matches!(s, "." | ".."))
+        || trimmed.bytes().any(|b| {
+            b.is_ascii_control() || matches!(b, b'"' | b'<' | b'>' | b'|' | b'?' | b'*' | b':')
+        })
     {
         return Err(crate::gettext!(
             "Internal name contains invalid characters."
@@ -348,179 +400,186 @@ pub fn validate_and_normalize_internal_name(name: &str) -> Result<String, String
     Ok(trimmed.replace('/', "\\"))
 }
 
-pub fn update_tgpcdx_internal_name(tgpcdx_path: &Path, new_name: &str) -> Result<(), String> {
-    append_tgpcdx_log(&crate::gettext!(
-        "Internal texture name updated: path: {}, new name: {}",
-        tgpcdx_path.display(),
-        new_name
-    ));
+#[cfg(test)]
+pub fn update_tgpcdx_internal_name(path: &Path, name: &str) -> Result<(), String> {
+    rename_texture(path, 0, None, name)
+}
 
-    let normalized = validate_and_normalize_internal_name(new_name)?;
+// Serialize read-modify-write operations across windows in this process.
+pub(super) static FILE_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    let meta = fs::metadata(tgpcdx_path).map_err(|e| e.to_string())?;
-    if meta.permissions().readonly() {
-        return Err(crate::gettext!(
-            "File is read-only (possibly inside a .ap archive): {}. Unpack it before editing.",
-            tgpcdx_path.display()
-        ));
-    }
-
-    let data = fs::read(tgpcdx_path).map_err(|e| e.to_string())?;
+pub(super) fn rename_texture(
+    path: &Path,
+    index: usize,
+    expected: Option<&str>,
+    name: &str,
+) -> Result<(), String> {
+    let _lock = FILE_EDIT.lock().map_err(|e| e.to_string())?;
+    let normalized = validate_and_normalize_internal_name(name)?;
+    let data = fs::read(path).map_err(|e| e.to_string())?;
     if !data.starts_with(b"SERZ") {
         return Err(crate::gettext!("TgPcDx save requires a binary SERZ file"));
     }
-
     let mut reader = SerzReader::new(&data);
-    let mut root = reader
-        .parse()
-        .map_err(|e| crate::gettext!("serz parse: {}", e))?;
-    let preamble = reader.preamble.clone();
-
-    update_tgpcdx_internal_names(&mut root, &normalized)?;
-
-    let out_bytes = encode_tgpcdx_to_vec(&root, preamble.as_ref())
-        .map_err(|e| crate::gettext!("serz encode: {}", e))?;
-    if out_bytes.is_empty() {
-        return Err(crate::gettext!("Serialization result is empty"));
-    }
-
-    let bak_path = append_path_suffix(tgpcdx_path, ".bak");
-    if !bak_path.exists() {
-        fs::copy(tgpcdx_path, &bak_path).map_err(|e| {
-            crate::gettext!("Failed to create backup {}: {}", bak_path.display(), e)
+    let mut root = reader.parse().map_err(|e| e.to_string())?;
+    let SerzNode::Element { children, .. } = texture_at(&mut root, index)? else {
+        unreachable!()
+    };
+    let value = children
+        .iter_mut()
+        .find_map(|child| match child {
+            SerzNode::Property {
+                name,
+                type_name,
+                value,
+                ..
+            } if name == "Name" && type_name == "cDeltaString" => Some(value),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            crate::gettext!(
+                "cHcTexture node with a child Name (cDeltaString) was not found in file."
+            )
         })?;
-        append_tgpcdx_log(&crate::gettext!("Backup created: {}", bak_path.display()));
+    if expected.is_some_and(|old| old != value) {
+        return Err(crate::gettext!("Texture changed on disk. Reopen the file."));
     }
-
-    write_output_bytes(tgpcdx_path, &out_bytes)?;
-
+    if *value == normalized {
+        return Ok(());
+    }
+    *value = normalized.clone();
+    let bytes = encode_tgpcdx_to_vec(&root, reader.preamble.as_ref())?;
+    if validate_tgpcdx_binary(&bytes, None)? != root {
+        return Err("Texture verification failed".into());
+    }
+    commit_texture(path, &data, &bytes)?;
     append_tgpcdx_log(&crate::gettext!(
         "Internal texture name updated {}: {}",
         normalized,
-        tgpcdx_path.display()
+        path.display()
     ));
     Ok(())
 }
 
-/// Восстанавливает `.TgPcDx` из соседнего `.bak` (атомарно).
-pub(crate) fn restore_tgpcdx_from_backup(tgpcdx_path: &Path) -> Result<(), String> {
-    let bak_path = append_path_suffix(tgpcdx_path, ".bak");
-    if !bak_path.is_file() {
-        return Err(crate::gettext!(
-            "Backup file not found: {}",
-            bak_path.display()
-        ));
-    }
-    let bytes = fs::read(&bak_path).map_err(|e| crate::gettext!("Failed to read backup: {}", e))?;
-    write_output_bytes(tgpcdx_path, &bytes)?;
-    append_tgpcdx_log(&crate::gettext!(
-        "Restored from backup: {}",
-        tgpcdx_path.display()
-    ));
-    Ok(())
+pub(super) fn backups(path: &Path) -> Vec<String> {
+    let Some(name) = path.file_name() else {
+        return vec![];
+    };
+    let Some(parent) = path.parent() else {
+        return vec![];
+    };
+    let prefix = format!("{}.bak", name.to_string_lossy());
+    let mut list: Vec<_> = fs::read_dir(if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    })
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter_map(|entry| {
+        let file = entry.file_name();
+        let n = file.to_str()?.strip_prefix(&prefix)?;
+        if !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let i = if n.is_empty() {
+            0
+        } else {
+            n.parse::<u32>().ok()?
+        };
+        let suffix = backup_suffix(i);
+        (suffix == format!(".bak{n}")).then_some((i, suffix))
+    })
+    .collect();
+    list.sort_unstable_by_key(|x| std::cmp::Reverse(x.0));
+    list.into_iter().map(|x| x.1).collect()
 }
 
-/// Обновляет имена cHcTexture/Name с учётом групп текстур.
-pub fn update_tgpcdx_internal_names(root: &mut SerzNode, new_name: &str) -> Result<(), String> {
-    let mut current_names = Vec::new();
-    collect_c_hc_texture_names(root, &mut current_names);
-
-    if current_names.is_empty() {
-        return Err(crate::gettext!(
-            "cHcTexture node with a child Name (cDeltaString) was not found in file."
-        ));
+fn backup_suffix(i: u32) -> String {
+    if i == 0 {
+        ".bak".into()
+    } else {
+        format!(".bak{i}")
     }
+}
 
-    if current_names.len() == 1 {
-        update_first_c_hc_texture_name(root, new_name);
+pub(super) fn commit_texture(path: &Path, original: &[u8], bytes: &[u8]) -> Result<(), String> {
+    if original == bytes {
         return Ok(());
     }
-
-    let common_prefix = find_common_prefix(&current_names);
-    let new_prefix = new_name.trim_end_matches('\\');
-    update_c_hc_texture_names_with_prefix(root, &common_prefix, new_prefix);
-    Ok(())
-}
-
-fn collect_c_hc_texture_names(node: &SerzNode, out: &mut Vec<String>) {
-    let SerzNode::Element { name, children, .. } = node else {
-        return;
-    };
-    if name == "cHcTexture"
-        && let Some(prop) = find_name_property(children)
-    {
-        out.push(prop.to_owned());
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.permissions().readonly() {
+        return Err(crate::gettext!(
+            "File is read-only (possibly inside a .ap archive): {}. Unpack it before editing.",
+            path.display()
+        ));
     }
-    for child in children {
-        collect_c_hc_texture_names(child, out);
+    if fs::read(path).map_err(|e| e.to_string())? != original {
+        return Err(crate::gettext!("Texture changed on disk. Reopen the file."));
     }
-}
-
-fn update_first_c_hc_texture_name(node: &mut SerzNode, new_name: &str) -> bool {
-    let SerzNode::Element { name, children, .. } = node else {
-        return false;
-    };
-    if name == "cHcTexture" {
-        for child in children.iter_mut() {
-            if let SerzNode::Property {
-                name: prop_name,
-                type_name,
-                value,
-                ..
-            } = child
-                && prop_name == "Name"
-                && type_name == "cDeltaString"
-            {
-                *value = new_name.to_owned();
-                return true;
+    let first = backups(path)
+        .first()
+        .and_then(|suffix| suffix.strip_prefix(".bak"))
+        .map_or(0, |n| n.parse::<u32>().unwrap_or(0).saturating_add(1));
+    for i in first..=u32::MAX {
+        let backup = append_path_suffix(path, &backup_suffix(i));
+        match fs::File::create_new(&backup) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(original).and_then(|_| file.sync_all()) {
+                    drop(file);
+                    let _ = fs::remove_file(backup);
+                    return Err(e.to_string());
+                }
+                return write_output_bytes(path, bytes);
             }
         }
     }
-    children
-        .iter_mut()
-        .any(|child| update_first_c_hc_texture_name(child, new_name))
+    Err("Too many backups".into())
 }
 
-fn update_c_hc_texture_names_with_prefix(
-    node: &mut SerzNode,
-    common_prefix: &str,
-    new_prefix: &str,
-) {
-    let SerzNode::Element { name, children, .. } = node else {
-        return;
-    };
-    if name == "cHcTexture" {
-        for child in children.iter_mut() {
-            if let SerzNode::Property {
-                name: prop_name,
-                type_name,
-                value,
-                ..
-            } = child
-                && prop_name == "Name"
-                && type_name == "cDeltaString"
+pub(super) fn restore_tgpcdx_from_backup(path: &Path, suffix: &str) -> Result<(), String> {
+    let _lock = FILE_EDIT.lock().map_err(|e| e.to_string())?;
+    if !backups(path).iter().any(|b| b == suffix) {
+        return Err(crate::gettext!("Backup file not found: {}", suffix));
+    }
+    let bytes = fs::read(append_path_suffix(path, suffix)).map_err(|e| e.to_string())?;
+    let root = validate_tgpcdx_binary(&bytes, None)?;
+    let textures = super::serz_parse::find_all_elements(&root, "cHcTexture");
+    if textures.is_empty() {
+        return Err("No textures in backup".into());
+    }
+    for texture in textures {
+        let mut blocks = Vec::new();
+        super::serz_parse::collect_serz_image_mips(texture, &mut blocks)?;
+        if blocks.is_empty() {
+            return Err("Missing image data".into());
+        }
+        let mips = super::decode::prepare_mips(blocks)?;
+        for pair in mips.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if a.format != b.format
+                || (a.width == 1 && a.height == 1)
+                || (b.width, b.height) != ((a.width / 2).max(1), (a.height / 2).max(1))
             {
-                let suffix = value
-                    .strip_prefix(common_prefix)
-                    .unwrap_or(value.as_str())
-                    .trim_start_matches('\\');
-                *value = if new_prefix.is_empty() {
-                    suffix.to_owned()
-                } else if suffix.is_empty() {
-                    new_prefix.to_owned()
-                } else {
-                    format!("{new_prefix}\\{suffix}")
-                };
-                break;
+                return Err("Invalid backup mip chain".into());
             }
         }
+        for mip in mips {
+            let size = mip_level_bytes(mip.width, mip.height, tgpcdx_dds_compression(&mip.format));
+            if size != Some(mip.data.len()) {
+                return Err("Invalid backup mip length".into());
+            }
+            decode_mip_to_rgba(&mip)?;
+        }
     }
-    for child in children.iter_mut() {
-        update_c_hc_texture_names_with_prefix(child, common_prefix, new_prefix);
-    }
+    let current = fs::read(path).map_err(|e| e.to_string())?;
+    commit_texture(path, &current, &bytes)
 }
 
-fn find_name_property(children: &[SerzNode]) -> Option<&str> {
+pub(super) fn find_name_property(children: &[SerzNode]) -> Option<&str> {
     children.iter().find_map(|child| match child {
         SerzNode::Property {
             name,
@@ -532,61 +591,16 @@ fn find_name_property(children: &[SerzNode]) -> Option<&str> {
     })
 }
 
-fn find_common_prefix(names: &[String]) -> String {
-    let Some((first, rest)) = names.split_first() else {
-        return String::new();
-    };
-    if rest.is_empty() {
-        return first
-            .rfind('\\')
-            .map(|pos| first[..=pos].to_owned())
-            .unwrap_or_default();
-    }
-
-    let mut prefix = first.as_str();
-    for name in rest {
-        let common_len = prefix
-            .char_indices()
-            .zip(name.chars())
-            .take_while(|&((_, a), b)| a == b)
-            .map(|((idx, a), _)| idx + a.len_utf8())
-            .last()
-            .unwrap_or(0);
-        prefix = &prefix[..common_len];
-        match prefix.rfind('\\') {
-            Some(pos) => prefix = &prefix[..=pos],
-            None => return String::new(),
-        }
-    }
-    prefix.to_owned()
-}
-
-/// Writes output bytes atomically with `.old` rollback on failure (Windows-safe).
+// Same-volume atomic replacement. Never remove the destination or a user's .old/.tmp.
 pub fn write_output_bytes(output: &Path, bytes: &[u8]) -> Result<(), String> {
-    if bytes.starts_with(b"SERZ") {
-        validate_tgpcdx_binary(bytes, None)?;
-    }
-    let tmp = append_path_suffix(output, ".tmp");
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    if fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0) == 0 {
-        let _ = fs::remove_file(&tmp);
-        return Err(crate::gettext!("empty staged file"));
-    }
-    let old = append_path_suffix(output, ".old");
-    if output.exists() {
-        let _ = fs::remove_file(&old);
-        fs::rename(output, &old).map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            e.to_string()
-        })?;
-    }
-    fs::rename(&tmp, output).map_err(|e| {
-        let _ = fs::rename(&old, output);
-        let _ = fs::remove_file(&tmp);
-        e.to_string()
-    })?;
-    let _ = fs::remove_file(&old);
-    Ok(())
+    validate_tgpcdx_binary(bytes, None)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(output.parent().unwrap_or(Path::new(".")))
+        .map_err(|e| e.to_string())?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    let staged = tmp.into_temp_path();
+    fs::rename(&staged, output).map_err(|e| e.to_string())
 }
 
 pub(super) fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -678,7 +692,7 @@ pub(crate) fn texture_info_text_with_view(
         crate::gettext!(
             "View: {0} | Active mip: #{1} ({2}×{3} px) | Import requires: DDS {4} (power of two, with mipmaps)",
             mode.label(),
-            mip_index,
+            mip_index + 1,
             mip_w,
             mip_h,
             dds_name,

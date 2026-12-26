@@ -217,8 +217,45 @@ fn sync_ui(ui: &MainWindow) {
                         .unwrap()
                         .route_properties_warnings
                         .iter()
-                        .map(|s| slint::SharedString::from(s.as_str()))
+                        .map(|(provider, product)| crate::gettext!(
+                            "Provider/product «{} / {}» used on route, but not declared in RouteProperties.xml.",
+                            provider, product
+                        ).into())
                         .collect();
+                    window.set_save_error(Default::default());
+                    let revision = app.result_revision;
+                    let save = window.as_weak();
+                    window.on_add_missing(move || {
+                        let Some(w) = save.upgrade() else { return };
+                        let shared = app_state();
+                        let Ok(mut state) = shared.lock() else { return };
+                        let selected = state.selected_route.and_then(|i| state.routes.get(i));
+                        let Some(result) = state.result.as_ref().filter(|r| {
+                            state.result_revision == revision
+                                && selected.is_some_and(|route| route.path == r.checked_route)
+                                && !state.is_checking()
+                                && state.asset_replacement.is_none()
+                                && state.asset_replacement_queue.is_empty()
+                        }) else {
+                            w.set_save_error(crate::gettext!("Check the route again before saving.").into());
+                            return;
+                        };
+                        match assets::add_missing_products(&result.checked_route, &result.route_properties_warnings) {
+                            Ok(count) => {
+                                state.result.as_mut().unwrap().route_properties_warnings.clear();
+                                let message = crate::gettext!("Products added to RouteProperties.xml: {}", count);
+                                state.status = message.clone();
+                                state.log_event(message, app::LogLevel::Success);
+                                let _ = w.hide();
+                                schedule_ui_sync();
+                            }
+                            Err(error) => {
+                                w.set_save_error(error.clone().into());
+                                state.log_event(error, app::LogLevel::Error);
+                                schedule_ui_sync();
+                            }
+                        }
+                    });
                     window.set_warnings(slint::ModelRc::new(slint::VecModel::from(warnings)));
                     let weak = window.as_weak();
                     let copy = window.as_weak();

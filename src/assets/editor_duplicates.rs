@@ -2,32 +2,18 @@
 //! .bin-файлам на диске и .ap-архивам подключённых продуктов.
 
 use rayon::prelude::*;
-use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
 use walkdir::WalkDir;
 use zip::ZipArchive;
 
 use crate::common::progress::{ScanProgress, ScanProgressCallback};
 use crate::common::serz::{SerzNode, SerzReader};
-use crate::common::translit::decode_xml_text;
-use crate::routes::{decode_xml_bytes, is_suspicious_archive_member};
-
-static PRELOAD_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)<RBlueprintSetPreLoad\b[^>]*>(.*?)</RBlueprintSetPreLoad\s*>")
-        .expect("valid regex")
-});
-
-static BLUEPRINT_SET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?is)<Provider\b[^>]*>([^<]*)</Provider\s*>.*?<Product\b[^>]*>([^<]*)</Product\s*>",
-    )
-    .expect("valid regex")
-});
+use crate::routes::is_suspicious_archive_member;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlueprintSetId {
@@ -81,93 +67,18 @@ pub fn delete_blueprints_pak(
 
 /// Читает `RouteProperties.xml` маршрута (с диска или из `.ap`) и извлекает `<RBlueprintSetPreLoad>`.
 pub fn read_route_preloaded_sets(route_path: &Path) -> Result<Vec<BlueprintSetId>, String> {
-    let xml = read_route_properties_xml(route_path)?;
-    Ok(parse_preloaded_sets(&xml))
-}
-
-fn read_route_properties_xml(route_path: &Path) -> Result<String, String> {
-    let disk_path = route_path.join("RouteProperties.xml");
-    match fs::read(&disk_path) {
-        Ok(bytes) => return Ok(decode_xml_bytes(&bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(format!("Failed to read {}: {error}", disk_path.display()));
-        }
-    }
-
-    let entries = fs::read_dir(route_path)
-        .map_err(|error| format!("Failed to read {}: {error}", route_path.display()))?;
-    for entry in entries.flatten() {
-        let archive_path = entry.path();
-        if !archive_path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("ap"))
-        {
-            continue;
-        }
-        let Ok(file) = fs::File::open(&archive_path) else {
-            continue;
-        };
-        let Ok(mut archive) = ZipArchive::new(file) else {
-            continue;
-        };
-        let target_name = archive
-            .file_names()
-            .filter_map(Result::ok)
-            .find(|raw| {
-                !raw.ends_with(['/', '\\'])
-                    && raw
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or_default()
-                        .eq_ignore_ascii_case("RouteProperties.xml")
-            })
-            .map(std::borrow::Cow::into_owned);
-
-        if let Some(member_name) = target_name
-            && let Ok(mut member) = archive.by_name(&member_name)
-            && member.is_file()
-            && !is_suspicious_archive_member(member.size(), member.compressed_size())
-        {
-            let mut bytes = Vec::new();
-            if member.read_to_end(&mut bytes).is_ok() {
-                return Ok(decode_xml_bytes(&bytes));
-            }
-        }
-    }
-
-    Err(format!(
-        "RouteProperties.xml not found in {}",
-        route_path.display()
-    ))
-}
-
-fn parse_preloaded_sets(xml: &str) -> Vec<BlueprintSetId> {
-    let mut result = Vec::new();
+    let mut pairs: Vec<_> = super::preload::read_pairs(route_path)?
+        .into_iter()
+        .collect();
+    pairs.sort();
     let mut seen = HashSet::new();
-
-    for block in PRELOAD_BLOCK_RE.captures_iter(xml) {
-        let Some(inner) = block.get(1).map(|m| m.as_str()) else {
-            continue;
-        };
-        for cap in BLUEPRINT_SET_RE.captures_iter(inner) {
-            let provider = decode_xml_text(cap.get(1).map_or("", |m| m.as_str()))
-                .trim()
-                .to_owned();
-            let product = decode_xml_text(cap.get(2).map_or("", |m| m.as_str()))
-                .trim()
-                .to_owned();
-            if provider.is_empty() || product.is_empty() {
-                continue;
-            }
-            let key = (provider.to_lowercase(), product.to_lowercase());
-            if seen.insert(key) {
-                result.push(BlueprintSetId { provider, product });
-            }
-        }
-    }
-
-    result
+    Ok(pairs
+        .into_iter()
+        .filter(|(p, x)| {
+            !p.is_empty() && !x.is_empty() && seen.insert((p.to_lowercase(), x.to_lowercase()))
+        })
+        .map(|(provider, product)| BlueprintSetId { provider, product })
+        .collect())
 }
 
 fn is_not_preload(entry: &walkdir::DirEntry) -> bool {

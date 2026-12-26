@@ -497,40 +497,46 @@ where
     let (ap_cache, archive_errors) = scan_product_ap_archives(&product_dirs, &pool)?;
     structure_issues.extend(archive_errors);
 
-    let mut route_properties_warnings: Vec<String> = Vec::new();
-    if let Ok((_, bytes)) = read_route_properties(route_path) {
-        let route_properties_text = crate::routes::decode_xml_bytes(&bytes);
-        let declared_pairs: HashSet<(String, String)> =
-            super::preload::pairs(&route_properties_text)
+    let route_properties_warnings = match super::preload::read_pairs(route_path) {
+        Ok(pairs) => {
+            let declared: HashSet<_> = pairs
                 .into_iter()
-                .map(|(p, pr)| (p.to_lowercase(), pr.to_lowercase()))
+                .map(|(p, x)| (p.to_lowercase(), x.to_lowercase()))
                 .collect();
-        const SKIPPED_PROVIDER_PRODUCT: &[(&str, &str)] = &[("kuju", "railsimulatorcore")];
-        let mut used_pairs: HashSet<(String, String)> = HashSet::new();
-        for relative_asset in asset_uses.keys() {
-            let mut parts = relative_asset.split('/');
-            if let (Some(p0), Some(p1)) = (parts.next(), parts.next()) {
-                let provider = p0.to_lowercase();
-                let product = p1.to_lowercase();
-                if !provider.is_empty()
-                    && !product.is_empty()
-                    && !SKIPPED_PROVIDER_PRODUCT.contains(&(provider.as_str(), product.as_str()))
+            let mut missing = std::collections::BTreeMap::new();
+            for asset in asset_names.values() {
+                let mut parts = asset.split(['/', '\\']);
+                let (Some(provider), Some(product), Some(_)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    continue;
+                };
+                let pair = (provider.trim().to_owned(), product.trim().to_owned());
+                let key = (pair.0.to_lowercase(), pair.1.to_lowercase());
+                if !key.0.is_empty()
+                    && !key.1.is_empty()
+                    && !(key.0 == "kuju" && key.1 == "railsimulatorcore")
+                    && !declared.contains(&key)
                 {
-                    used_pairs.insert((provider, product));
+                    missing
+                        .entry(key)
+                        .and_modify(|old: &mut (String, String)| {
+                            if pair < *old {
+                                *old = pair.clone();
+                            }
+                        })
+                        .or_insert(pair);
                 }
             }
+            missing.into_values().collect()
         }
-        let mut missing: Vec<(String, String)> = used_pairs
-            .into_iter()
-            .filter(|pair| !declared_pairs.contains(pair))
-            .collect();
-        missing.sort();
-        for (provider, product) in missing {
-            route_properties_warnings.push(crate::gettext!(
-                "Provider/product «{} / {}» used on route, but not declared in RouteProperties.xml.",
-            provider, product));
+        Err(error) => {
+            if !structure_issues.contains(&error) {
+                structure_issues.push(error);
+            }
+            Vec::new()
         }
-    }
+    };
 
     let unresolved: HashSet<String> = absent
         .into_iter()
@@ -546,6 +552,7 @@ where
     );
 
     Ok(CheckResult {
+        checked_route: route_path.to_owned(),
         missing_assets,
         asset_inventory: asset_inventory.into(),
         conversion_errors,

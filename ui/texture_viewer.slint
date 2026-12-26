@@ -3,7 +3,7 @@ import {
     VerticalBox,
     HorizontalBox,
     Button,
-    LineEdit,
+    LineEdit, ComboBox,
 } from "std-widgets.slint";
 
 export component TextureViewerWindow inherits AppWindow {
@@ -25,7 +25,22 @@ export component TextureViewerWindow inherits AppWindow {
     in-out property <string> pixel-info: "";
     in-out property <string> texture-name: "";
     in-out property <bool> texture-name-enabled: true;
-    in-out property <bool> has-bak: false;
+    in-out property <bool> busy: false;
+    in-out property <string> saved-name;
+    out property <bool> dirty: texture-name != saved-name;
+    in-out property <[string]> texture-labels;
+    in-out property <int> texture-index;
+    in-out property <[string]> backup-labels;
+    in-out property <int> backup-index;
+    callback select-texture(int);
+    public function fit-image() {
+        if (root.texture-orig-width > 0 && root.texture-orig-height > 0) {
+            root.zoom-factor = Math.min((viewport.width / 1px) / root.texture-orig-width,
+                (viewport.height / 1px) / root.texture-orig-height);
+            root.pan-x = 0px;
+            root.pan-y = 0px;
+        }
+    }
 
     // 0: RGB, 1: RGBA, 2: Alpha, 3: R, 4: G, 5: B
     in-out property <int> channel-mode: 0;
@@ -36,12 +51,12 @@ export component TextureViewerWindow inherits AppWindow {
     // 0: Dark, 1: Gray, 2: Light
     in-out property <int> bg-mode: 0;
 
-    callback cycle-channel-mode();
+    callback select-channel(int);
     callback step-mip(int);
     callback probe-pixel(float, float, float, float);
     callback export-dds();
     callback replace-from-dds();
-    callback restore-backup();
+    callback restore-backup(string);
     callback open-in-editor();
     callback save-texture-internal-name(string);
     callback texture-name-from-file();
@@ -49,36 +64,39 @@ export component TextureViewerWindow inherits AppWindow {
     VerticalBox {
         spacing: 6px;
 
+        if root.texture-labels.length > 1 : ComboBox {
+            model: root.texture-labels;
+            current-index <=> root.texture-index;
+            enabled: !root.busy && !root.dirty;
+            selected(value) => { root.select-texture(self.current-index); }
+        }
         HorizontalBox {
             spacing: 6px;
-
             Text {
-                text: @tr("Internal name:");
+                text: @tr("Internal name:") + (root.dirty ? " *" : "");
+                color: root.dirty ? #ffc870 : #e5e5e5;
                 vertical-alignment: center;
             }
-
             LineEdit {
                 text <=> root.texture-name;
-                enabled: root.texture-name-enabled;
+                enabled: root.texture-name-enabled && !root.busy;
                 horizontal-stretch: 1;
-                accepted => { root.save-texture-internal-name(self.text); }
+                accepted => { if root.dirty { root.save-texture-internal-name(self.text); } }
             }
-
             Button {
-                text: @tr("Save");
-                enabled: root.texture-name-enabled;
-                clicked => { root.save-texture-internal-name(root.texture-name); }
-            }
-
-            Button {
-                text: @tr("Rename by file name");
-                enabled: root.texture-name-enabled;
+                text: @tr("Use filename");
+                enabled: root.texture-name-enabled && !root.busy;
                 clicked => { root.texture-name-from-file(); }
             }
-
             Button {
-                text: @tr("Open in editor");
-                clicked => { root.open-in-editor(); }
+                text: @tr("Save");
+                enabled: root.texture-name-enabled && root.dirty && !root.busy;
+                clicked => { root.save-texture-internal-name(root.texture-name); }
+            }
+            if root.dirty : Button {
+                text: @tr("Revert");
+                enabled: !root.busy;
+                clicked => { root.texture-name = root.saved-name; }
             }
         }
 
@@ -105,19 +123,16 @@ export component TextureViewerWindow inherits AppWindow {
         HorizontalBox {
             spacing: 6px;
 
-            Button {
-                text: root.channel-mode == 0 ? @tr("View: RGB")
-                    : root.channel-mode == 1 ? @tr("View: RGBA")
-                    : root.channel-mode == 2 ? @tr("View: Alpha")
-                    : root.channel-mode == 3 ? @tr("View: R")
-                    : root.channel-mode == 4 ? @tr("View: G")
-                    : @tr("View: B");
-                clicked => { root.cycle-channel-mode(); }
+            ComboBox {
+                model: ["RGB", "RGBA", @tr("Alpha"), "R", "G", "B"];
+                current-index <=> root.channel-mode;
+                enabled: !root.busy;
+                selected(value) => { root.select-channel(self.current-index); }
             }
 
             Button {
                 text: "◀";
-                enabled: root.mip-index > 0;
+                enabled: !root.busy && root.mip-index > 0;
                 clicked => { root.step-mip(-1); }
             }
 
@@ -130,21 +145,13 @@ export component TextureViewerWindow inherits AppWindow {
 
             Button {
                 text: "▶";
-                enabled: root.mip-index + 1 < root.mip-count;
+                enabled: !root.busy && root.mip-index + 1 < root.mip-count;
                 clicked => { root.step-mip(1); }
             }
 
             Button {
                 text: @tr("Fit");
-                clicked => {
-                    if (root.texture-orig-width > 0 && root.texture-orig-height > 0) {
-                        root.zoom-factor = Math.min(
-                            (viewport.width / 1px) / root.texture-orig-width,
-                            (viewport.height / 1px) / root.texture-orig-height);
-                        root.pan-x = 0px;
-                        root.pan-y = 0px;
-                    }
-                }
+                clicked => { root.fit-image(); }
             }
 
             Button {
@@ -164,8 +171,8 @@ export component TextureViewerWindow inherits AppWindow {
             Button {
                 text: root.bg-mode == 0 ? @tr("BG: Dark")
                     : root.bg-mode == 1 ? @tr("BG: Gray")
-                    : @tr("BG: Light");
-                clicked => { root.bg-mode = Math.mod(root.bg-mode + 1, 3); }
+                    : root.bg-mode == 2 ? @tr("BG: Light") : @tr("BG: Checker");
+                clicked => { root.bg-mode = Math.mod(root.bg-mode + 1, 4); }
             }
 
             Text {
@@ -187,8 +194,20 @@ export component TextureViewerWindow inherits AppWindow {
             border-radius: 4px;
             background: root.bg-mode == 0 ? Theme.panel
                 : root.bg-mode == 1 ? #606060
-                : #d8d8d8;
+                : root.bg-mode == 2 ? #d8d8d8 : #40444c;
 
+            if root.bg-mode == 3 : Rectangle {
+                for row in Math.ceil(self.height / 32px) : Rectangle {
+                    y: row * 32px;
+                    height: 32px;
+                    for col in Math.ceil(self.width / 32px) : Rectangle {
+                        x: col * 32px;
+                        width: 32px;
+                        Rectangle { x: 0px; y: 0px; width: 16px; height: 16px; background: #9399a1; }
+                        Rectangle { x: 16px; y: 16px; width: 16px; height: 16px; background: #9399a1; }
+                    }
+                }
+            }
             Image {
                 source: root.texture-image;
                 image-rendering: root.pixelated ? ImageRendering.pixelated : ImageRendering.smooth;
@@ -261,7 +280,7 @@ export component TextureViewerWindow inherits AppWindow {
             }
 
             Text {
-                text: root.status-text;
+                text: root.busy ? @tr("Working…") : root.status-text;
                 font-size: 12px;
                 color: #9ad19a;
                 vertical-alignment: center;
@@ -281,15 +300,25 @@ export component TextureViewerWindow inherits AppWindow {
 
             Button {
                 text: @tr("Import from DDS");
+                enabled: root.texture-name-enabled && !root.dirty && !root.busy;
                 horizontal-stretch: 1;
                 clicked => { root.replace-from-dds(); }
             }
 
-            Rectangle { min-width: 24px; horizontal-stretch: 1; }
             Button {
-                text: @tr("Restore .bak");
-                enabled: root.has-bak;
-                clicked => { root.restore-backup(); }
+                text: @tr("Open in editor");
+                enabled: root.texture-name-enabled && !root.busy && !root.dirty;
+                clicked => { root.open-in-editor(); }
+            }
+            if root.backup-labels.length > 0 : ComboBox {
+                model: root.backup-labels;
+                current-index <=> root.backup-index;
+                enabled: !root.busy;
+            }
+            Button {
+                text: @tr("Restore");
+                enabled: root.texture-name-enabled && !root.dirty && !root.busy && root.backup-labels.length > 0;
+                clicked => { root.restore-backup(root.backup-labels[root.backup-index]); }
             }
         }
     }

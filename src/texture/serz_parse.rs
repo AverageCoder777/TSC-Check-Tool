@@ -8,6 +8,7 @@ use crate::common::serz::{SerzNode, SerzReader};
 #[derive(Debug, Clone)]
 pub struct ImageMip {
     pub format: String,
+    pub swizzled: bool,
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
@@ -42,6 +43,7 @@ pub fn image_mips_from_bytes(data: &[u8]) -> Result<Vec<ImageMip>, String> {
             }
             Ok(ImageMip {
                 format: extract_format(block),
+                swizzled: parse_bool_tag(block, "IsSwizzled"),
                 width,
                 height,
                 data: bytes,
@@ -253,6 +255,7 @@ pub fn collect_serz_image_mips(node: &SerzNode, mips: &mut Vec<ImageMip>) -> Res
         let mut width = None;
         let mut height = None;
         let mut blob = None;
+        let swizzled=children.iter().any(|c|matches!(c, SerzNode::Property{name,value,..} if name=="IsSwizzled" && (value.trim().eq_ignore_ascii_case("true") || value.trim().parse::<i32>().is_ok_and(|v|v!=0))));
         for child in children {
             match child {
                 SerzNode::Property {
@@ -274,6 +277,7 @@ pub fn collect_serz_image_mips(node: &SerzNode, mips: &mut Vec<ImageMip>) -> Res
             }
         }
         mips.push(ImageMip {
+            swizzled,
             format: format.ok_or("image has no Format property")?,
             width: width.ok_or("image has invalid Width property")?,
             height: height.ok_or("image has invalid Height property")?,
@@ -300,6 +304,7 @@ pub(super) fn collect_serz_image_mips_owned(
         let mut width = None;
         let mut height = None;
         let mut blob = None;
+        let swizzled=children.iter().any(|c|matches!(c, SerzNode::Property{name,value,..} if name=="IsSwizzled" && (value.trim().eq_ignore_ascii_case("true") || value.trim().parse::<i32>().is_ok_and(|v|v!=0))));
         for child in children.iter_mut() {
             match child {
                 SerzNode::Property {
@@ -321,6 +326,7 @@ pub(super) fn collect_serz_image_mips_owned(
             }
         }
         mips.push(ImageMip {
+            swizzled,
             format: format.ok_or("image has no Format property")?,
             width: width.ok_or("image has invalid Width property")?,
             height: height.ok_or("image has invalid Height property")?,

@@ -235,7 +235,7 @@ fn run(id: &str, old: &str, new: &str, threshold: usize) {
         parts.next().unwrap().to_lowercase(),
     );
     assert!(
-        crate::assets::preload::pairs(&xml)
+        crate::assets::preload::pairs(&xml).unwrap()
             .into_iter()
             .any(|(p, x)| (p.to_lowercase(), x.to_lowercase()) == pair)
     );

@@ -10,8 +10,8 @@ use super::decode::{ChannelMode, apply_channel_mode, decode_mip_to_rgba};
 use super::inspect::{load_tgpcdx_bundle, restore_tgpcdx_from_backup, texture_info_text_with_view};
 use super::serz_parse::ImageMip;
 use super::{
-    TextureInfo, convert_dds_to_tgpcdx_report, export_tgpcdx_to_dds, rgba_to_slint_image,
-    update_tgpcdx_internal_name,
+    TextureInfo, backups, convert_dds_to_tgpcdx_report, export_tgpcdx_to_dds, rename_texture,
+    rgba_to_slint_image,
 };
 use crate::app::LogLevel;
 use crate::auditor::AuditorController;
@@ -22,6 +22,7 @@ pub type LoadedTexture = (u32, u32, Vec<u8>, PathBuf);
 pub type SharedTextureState = Arc<Mutex<Option<LoadedTexture>>>;
 
 struct ViewerState {
+    index: usize,
     path: PathBuf,
     mips: Vec<ImageMip>,
     current_mip: usize,
@@ -33,6 +34,10 @@ struct ViewerState {
 type SharedViewerState = Arc<Mutex<Option<ViewerState>>>;
 
 struct TextureSnapshot {
+    index: usize,
+    mip: usize,
+    labels: Vec<String>,
+    backups: Vec<String>,
     path: PathBuf,
     mips: Vec<ImageMip>,
     width: u32,
@@ -43,7 +48,6 @@ struct TextureSnapshot {
     info_text: String,
     name: String,
     writable: bool,
-    has_bak: bool,
 }
 
 pub struct TextureController {
@@ -78,7 +82,7 @@ impl TextureController {
         self.bind_editor();
         self.bind_view_controls();
         self.bind_dds_actions();
-        self.bind_name_actions();
+        self.bind_edits();
         self.bind_pixel_probe();
     }
 
@@ -92,6 +96,12 @@ impl TextureController {
 
         auditor.window.on_preview_texture(move |row| {
             if row < 0 {
+                return;
+            }
+            if let Some(v) = viewer_weak.upgrade()
+                && (v.get_dirty() || v.get_busy())
+            {
+                let _ = v.show();
                 return;
             }
             let target_item = auditor_state
@@ -131,13 +141,16 @@ impl TextureController {
                 if gen_ref.load(Ordering::Acquire) != generation_id {
                     return;
                 }
-                store_snapshot(&tex_state, &viewer_state, &snapshot, ChannelMode::Rgb);
 
                 let _ = slint::invoke_from_event_loop(move || {
                     if gen_ref.load(Ordering::Acquire) != generation_id {
                         return;
                     }
                     if let Some(v) = viewer_weak.upgrade() {
+                        if v.get_dirty() || v.get_busy() {
+                            return;
+                        }
+                        store_snapshot(&tex_state, &viewer_state, &snapshot, ChannelMode::Rgb);
                         apply_texture_to_viewer(&v, &snapshot, true);
                         let _ = v.show();
                     }
@@ -177,14 +190,25 @@ impl TextureController {
                         if cb_gen.load(Ordering::Acquire) != gen_at_start {
                             return;
                         }
-                        let mode = current_channel_mode(&cb_state);
-                        match load_texture_snapshot(&cb_path, mode) {
+                        let Some((mode, index, mip)) = cb_state.lock().ok().and_then(|g| {
+                            g.as_ref().map(|s| (s.channel_mode, s.index, s.current_mip))
+                        }) else {
+                            return;
+                        };
+                        match load_selected(&cb_path, mode, index, mip) {
                             Ok(snapshot) => {
-                                store_snapshot(&cb_tex, &cb_state, &snapshot, mode);
+                                let (tex, state, generation) =
+                                    (cb_tex.clone(), cb_state.clone(), cb_gen.clone());
                                 notify(&cb_viewer, &cb_ui, &message, LogLevel::Info);
                                 let vw = cb_viewer.clone();
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(v) = vw.upgrade() {
+                                        if generation.load(Ordering::Acquire) != gen_at_start
+                                            || v.get_dirty()
+                                        {
+                                            return;
+                                        }
+                                        store_snapshot(&tex, &state, &snapshot, mode);
                                         apply_texture_to_viewer(&v, &snapshot, false);
                                     }
                                 });
@@ -215,11 +239,11 @@ impl TextureController {
         let viewer_weak = self.weak.clone();
         let viewer_state = self.viewer_state.clone();
         let preview_gen = self.preview_generation.clone();
-        self.window.on_cycle_channel_mode(move || {
+        self.window.on_select_channel(move |index| {
             let Some(v) = viewer_weak.upgrade() else {
                 return;
             };
-            let next_mode = ChannelMode::from_index(v.get_channel_mode() + 1);
+            let next_mode = ChannelMode::from_index(index);
             v.set_channel_mode(next_mode.as_index());
 
             let gen_id = preview_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -312,21 +336,7 @@ impl TextureController {
                     return;
                 }
 
-                if let Ok(mut guard) = viewer_state.lock()
-                    && let Some(st) = guard.as_mut()
-                {
-                    st.current_mip = mip_index;
-                    st.current_rgba = rgba.clone();
-                }
-                if let Ok(mut ts) = tex_state.lock() {
-                    *ts = Some((
-                        target_mip.width,
-                        target_mip.height,
-                        (*rgba).clone(),
-                        path.clone(),
-                    ));
-                }
-
+                let raw = (*rgba).clone();
                 let info_text = format_info_text(
                     info.as_ref(),
                     &path,
@@ -348,6 +358,15 @@ impl TextureController {
                         return;
                     }
                     if let Some(v) = vw.upgrade() {
+                        if let Ok(mut guard) = viewer_state.lock()
+                            && let Some(st) = guard.as_mut()
+                        {
+                            st.current_mip = mip_index;
+                            st.current_rgba = rgba;
+                        }
+                        if let Ok(mut ts) = tex_state.lock() {
+                            *ts = Some((target_mip.width, target_mip.height, raw, path));
+                        }
                         v.set_texture_image(rgba_to_slint_image(
                             target_mip.width,
                             target_mip.height,
@@ -380,6 +399,11 @@ impl TextureController {
                 );
                 return;
             };
+            let index = viewer_state
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|st| st.index))
+                .unwrap_or(0);
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -395,7 +419,7 @@ impl TextureController {
             let vw = viewer_weak.clone();
             let uiw = ui_weak.clone();
             thread::spawn(move || {
-                let (msg, level) = match export_tgpcdx_to_dds(&path, &out) {
+                let (msg, level) = match export_tgpcdx_to_dds(&path, &out, index) {
                     Ok(()) => (
                         crate::gettext!("DDS exported: {}", out.display()),
                         LogLevel::Success,
@@ -408,234 +432,162 @@ impl TextureController {
                 notify(&vw, &uiw, &msg, level);
             });
         });
-
-        // Замена из DDS
-        let viewer_weak_replace = self.weak.clone();
-        let tex_state_replace = self.tex_state.clone();
-        let viewer_state_replace = self.viewer_state.clone();
-        let preview_gen_replace = self.preview_generation.clone();
-        let ui_weak_replace = crate::UI_WEAK.get().cloned();
-        self.window.on_replace_from_dds(move || {
-            let Some(path) = current_texture_path(&viewer_state_replace) else {
-                notify(
-                    &viewer_weak_replace,
-                    &ui_weak_replace,
-                    &crate::gettext!("There is no loaded texture to replace."),
-                    LogLevel::Warning,
-                );
-                return;
-            };
-            if is_readonly(&path) {
-                let msg = crate::gettext!(
-                    "File is read-only (possibly inside a .ap archive): {}. Unpack before replacing.",
-                    path.display()
-                );
-                notify(&viewer_weak_replace, &ui_weak_replace, &msg, LogLevel::Warning);
-                return;
-            }
-            let Some(input) = rfd::FileDialog::new()
-                .add_filter("DirectDraw Surface (*.dds)", &["dds"])
-                .pick_file()
-            else {
-                return;
-            };
-
-            let gen_id = preview_gen_replace.fetch_add(1, Ordering::AcqRel) + 1;
-            let gen_ref = preview_gen_replace.clone();
-            let vw = viewer_weak_replace.clone();
-            let uiw = ui_weak_replace.clone();
-            let tex_state = tex_state_replace.clone();
-            let viewer_state = viewer_state_replace.clone();
-
-            thread::spawn(move || {
-                if let Err(e) = external_editor::create_backup_file(&path) {
-                    notify(&vw, &uiw, &crate::gettext!("Failed to create backup: {}", e), LogLevel::Error);
-                    return;
-                }
-                let report = match convert_dds_to_tgpcdx_report(&input, &path) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        notify(&vw, &uiw, &crate::gettext!("Error replacing from DDS: {}", e), LogLevel::Error);
-                        return;
-                    }
-                };
-                let msg = crate::ngettext!("DDS imported: {0} ({1} mipmap, {2} B)",
-"DDS imported: {0} ({1} mipmaps, {2} B)",
-    report.mip_count,
-    report.dds_format,
-    report.mip_count,
-    report.total_bytes
-);
-                notify(&vw, &uiw, &msg, LogLevel::Success);
-
-                if gen_ref.load(Ordering::Acquire) != gen_id {
-                    return;
-                }
-                let mode = current_channel_mode(&viewer_state);
-                if let Ok(snapshot) = load_texture_snapshot(&path, mode) {
-                    store_snapshot(&tex_state, &viewer_state, &snapshot, mode);
-                    let vw_ui = vw.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if gen_ref.load(Ordering::Acquire) != gen_id {
-                            return;
-                        }
-                        if let Some(v) = vw_ui.upgrade() {
-                            apply_texture_to_viewer(&v, &snapshot, true);
-                        }
-                    });
-                } else {
-                    notify(
-                        &vw,
-                        &uiw,
-                        &crate::gettext!("Texture replaced, but preview could not be reloaded."),
-                        LogLevel::Warning,
-                    );
-                }
-            });
-        });
-
-        // Восстановление из .bak
-        let viewer_weak_bak = self.weak.clone();
-        let tex_state_bak = self.tex_state.clone();
-        let viewer_state_bak = self.viewer_state.clone();
-        let preview_gen_bak = self.preview_generation.clone();
-        let ui_weak_bak = crate::UI_WEAK.get().cloned();
-        self.window.on_restore_backup(move || {
-            let Some(path) = current_texture_path(&viewer_state_bak) else {
-                return;
-            };
-            let gen_id = preview_gen_bak.fetch_add(1, Ordering::AcqRel) + 1;
-            let gen_ref = preview_gen_bak.clone();
-            let vw = viewer_weak_bak.clone();
-            let uiw = ui_weak_bak.clone();
-            let tex_state = tex_state_bak.clone();
-            let viewer_state = viewer_state_bak.clone();
-
-            thread::spawn(move || {
-                if let Err(e) = restore_tgpcdx_from_backup(&path) {
-                    notify(
-                        &vw,
-                        &uiw,
-                        &crate::gettext!("Restore failed: {}", e),
-                        LogLevel::Error,
-                    );
-                    return;
-                }
-                let mode = current_channel_mode(&viewer_state);
-                match load_texture_snapshot(&path, mode) {
-                    Ok(snapshot) => {
-                        if gen_ref.load(Ordering::Acquire) != gen_id {
-                            return;
-                        }
-                        store_snapshot(&tex_state, &viewer_state, &snapshot, mode);
-                        let vw_ui = vw.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if gen_ref.load(Ordering::Acquire) != gen_id {
-                                return;
-                            }
-                            if let Some(v) = vw_ui.upgrade() {
-                                apply_texture_to_viewer(&v, &snapshot, true);
-                            }
-                        });
-                        notify(
-                            &vw,
-                            &uiw,
-                            &crate::gettext!("Restored from .bak: {}", path.display()),
-                            LogLevel::Success,
-                        );
-                    }
-                    Err(e) => {
-                        notify(
-                            &vw,
-                            &uiw,
-                            &crate::gettext!("Restored, but preview failed: {}", e),
-                            LogLevel::Warning,
-                        );
-                    }
-                }
-            });
-        });
     }
 
-    fn bind_name_actions(&self) {
-        // Сохранение внутреннего имени
-        let tex_state = self.tex_state.clone();
-        let viewer_state = self.viewer_state.clone();
-        let preview_gen = self.preview_generation.clone();
-        let viewer_weak = self.weak.clone();
-        let ui_weak = crate::UI_WEAK.get().cloned();
-        self.window.on_save_texture_internal_name(move |new_name| {
-            let Some(path) = current_texture_path(&viewer_state) else {
+    fn bind_edits(&self) {
+        let vw = self.weak.clone();
+        let state = self.viewer_state.clone();
+        let generation = self.preview_generation.clone();
+        let tex = self.tex_state.clone();
+        let ui = crate::UI_WEAK.get().cloned();
+        let run = move |action: TextureAction| {
+            let Some(v) = vw.upgrade() else { return };
+            if v.get_busy() {
                 return;
-            };
-            let gen_id = preview_gen.fetch_add(1, Ordering::AcqRel) + 1;
-            let gen_ref = preview_gen.clone();
-            let vw = viewer_weak.clone();
-            let uiw = ui_weak.clone();
-            let tex_state = tex_state.clone();
-            let viewer_state = viewer_state.clone();
-            let new_name = new_name.to_string();
-
-            thread::spawn(
-                move || match update_tgpcdx_internal_name(&path, &new_name) {
-                    Ok(()) => {
-                        let mode = current_channel_mode(&viewer_state);
-                        if let Ok(snapshot) = load_texture_snapshot(&path, mode)
-                            && gen_ref.load(Ordering::Acquire) == gen_id
-                        {
-                            store_snapshot(&tex_state, &viewer_state, &snapshot, mode);
-                            let vw_ui = vw.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if gen_ref.load(Ordering::Acquire) != gen_id {
-                                    return;
-                                }
-                                if let Some(v) = vw_ui.upgrade() {
-                                    apply_texture_to_viewer(&v, &snapshot, false);
-                                }
-                            });
-                        }
-                        notify(
-                            &vw,
-                            &uiw,
-                            &crate::gettext!("Internal texture name saved: {}", path.display()),
-                            LogLevel::Success,
-                        );
-                    }
-                    Err(e) => {
-                        notify(
-                            &vw,
-                            &uiw,
-                            &crate::gettext!("Failed to save name: {}", e),
-                            LogLevel::Error,
-                        );
-                    }
-                },
-            );
-        });
-
-        // Подстановка имени по имени файла
-        let viewer_state_fn = self.viewer_state.clone();
-        let viewer_weak_fn = self.weak.clone();
-        self.window.on_texture_name_from_file(move || {
-            let Some(v) = viewer_weak_fn.upgrade() else {
-                return;
-            };
-            let (path, current_name) = {
-                let Ok(guard) = viewer_state_fn.lock() else {
-                    return;
-                };
+            }
+            let (path, index, mip, mode, original) = {
+                let Ok(guard) = state.lock() else { return };
                 let Some(st) = guard.as_ref() else { return };
                 (
                     st.path.clone(),
-                    st.info.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
+                    st.index,
+                    st.current_mip,
+                    st.channel_mode,
+                    st.info.as_ref().map(|i| i.name.clone()),
                 )
             };
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let new_name = match current_name.rfind(['\\', '/']) {
-                Some(pos) => format!("{}{stem}", &current_name[..=pos]),
-                None => stem.to_owned(),
+            v.set_busy(true);
+            let id = generation.fetch_add(1, Ordering::AcqRel) + 1;
+            let (generation, vw, state, tex, ui) = (
+                generation.clone(),
+                vw.clone(),
+                state.clone(),
+                tex.clone(),
+                ui.clone(),
+            );
+            thread::spawn(move || {
+                let reset = !matches!(action, TextureAction::Rename(_));
+                let result = (|| -> Result<_, String> {
+                    let (selected, level, message) = match action {
+                        TextureAction::Select(i) => (i, 0, String::new()),
+                        TextureAction::Rename(name) => {
+                            rename_texture(&path, index, original.as_deref(), &name)?;
+                            (
+                                index,
+                                mip,
+                                crate::gettext!("Internal texture name saved: {}", path.display()),
+                            )
+                        }
+                        TextureAction::Restore(suffix) => {
+                            restore_tgpcdx_from_backup(&path, &suffix)?;
+                            (0, 0, crate::gettext!("Restored from {}", suffix))
+                        }
+                        TextureAction::Import(input) => {
+                            let report = convert_dds_to_tgpcdx_report(
+                                &input,
+                                &path,
+                                index,
+                                original.as_deref(),
+                            )?;
+                            (
+                                index,
+                                0,
+                                crate::ngettext!(
+                                    "DDS imported: {0} ({1} mipmap, {2} B)",
+                                    "DDS imported: {0} ({1} mipmaps, {2} B)",
+                                    report.mip_count,
+                                    report.dds_format,
+                                    report.mip_count,
+                                    report.total_bytes
+                                ),
+                            )
+                        }
+                    };
+                    let snapshot = load_selected(&path, mode, selected, level).map_err(|e| {
+                        if message.is_empty() {
+                            e
+                        } else {
+                            crate::gettext!("File changed, but preview could not be updated: {}", e)
+                        }
+                    })?;
+                    Ok((snapshot, message))
+                })();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(v) = vw.upgrade() else { return };
+                    v.set_busy(false);
+                    if generation.load(Ordering::Acquire) != id {
+                        return;
+                    }
+                    let (message, level) = match result {
+                        Ok((snapshot, message)) => {
+                            store_snapshot(&tex, &state, &snapshot, mode);
+                            apply_texture_to_viewer(&v, &snapshot, false);
+                            if reset {
+                                v.invoke_fit_image();
+                            }
+                            (message, LogLevel::Success)
+                        }
+                        Err(e) => {
+                            v.set_texture_index(index as i32);
+                            (e, LogLevel::Error)
+                        }
+                    };
+                    v.set_status_text(message.as_str().into());
+                    if !message.is_empty()
+                        && let Some(main) = ui.and_then(|w| w.upgrade())
+                    {
+                        log_event(&main, &message, level);
+                    }
+                });
+            });
+        };
+        let select = run.clone();
+        self.window.on_select_texture(move |index| {
+            if index >= 0 {
+                select(TextureAction::Select(index as usize))
+            }
+        });
+        let rename = run.clone();
+        self.window.on_save_texture_internal_name(move |name| {
+            rename(TextureAction::Rename(name.to_string()))
+        });
+        let import = run.clone();
+        self.window.on_replace_from_dds(move || {
+            if let Some(input) = rfd::FileDialog::new()
+                .add_filter("DirectDraw Surface (*.dds)", &["dds"])
+                .pick_file()
+            {
+                import(TextureAction::Import(input))
+            }
+        });
+        self.window.on_restore_backup(move |suffix| {
+            if rfd::MessageDialog::new()
+                .set_title(crate::gettext!("Restore .bak"))
+                .set_description(crate::gettext!(
+                    "Restore {}? The current file will be backed up first.",
+                    suffix
+                ))
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .set_level(rfd::MessageLevel::Warning)
+                .show()
+                == rfd::MessageDialogResult::Yes
+            {
+                run(TextureAction::Restore(suffix.to_string()))
+            }
+        });
+        let state = self.viewer_state.clone();
+        let vw = self.weak.clone();
+        self.window.on_texture_name_from_file(move || {
+            let Some(v) = vw.upgrade() else { return };
+            let Some(path) = current_texture_path(&state) else {
+                return;
             };
-            v.set_texture_name(new_name.into());
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                return;
+            };
+            let name = v.get_texture_name();
+            let prefix = name.rfind(['\\', '/']).map_or("", |i| &name[..=i]);
+            v.set_texture_name(format!("{prefix}{stem}").into());
         });
     }
 
@@ -695,6 +647,13 @@ impl TextureController {
     }
 }
 
+enum TextureAction {
+    Select(usize),
+    Rename(String),
+    Import(PathBuf),
+    Restore(String),
+}
+
 fn is_tgpcdx_file(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("tgpcdx"))
@@ -708,14 +667,6 @@ fn current_texture_path(viewer_state: &SharedViewerState) -> Option<PathBuf> {
         .and_then(|g| g.as_ref().map(|s| s.path.clone()))
 }
 
-fn current_channel_mode(viewer_state: &SharedViewerState) -> ChannelMode {
-    viewer_state
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|s| s.channel_mode))
-        .unwrap_or_default()
-}
-
 fn is_readonly(path: &Path) -> bool {
     fs::metadata(path)
         .map(|m| m.permissions().readonly())
@@ -723,17 +674,26 @@ fn is_readonly(path: &Path) -> bool {
 }
 
 fn load_texture_snapshot(path: &Path, mode: ChannelMode) -> Result<TextureSnapshot, String> {
+    load_selected(path, mode, 0, 0)
+}
+
+fn load_selected(
+    path: &Path,
+    mode: ChannelMode,
+    index: usize,
+    mip: usize,
+) -> Result<TextureSnapshot, String> {
     let data = fs::read(path).map_err(|e| e.to_string())?;
-    let (mips, info) = load_tgpcdx_bundle(&data, Some(path))?;
-    let base = mips.first().ok_or("no image blocks")?;
+    let (mips, info, labels) = load_tgpcdx_bundle(&data, Some(path), index)?;
+    let mip = mip.min(mips.len().saturating_sub(1));
+    let base = mips.get(mip).ok_or("no image blocks")?;
     let width = base.width;
     let height = base.height;
     let rgba = Arc::new(decode_mip_to_rgba(base)?);
     let preview_rgba = apply_channel_mode(&rgba, mode).into_owned();
-    let info_text = format_info_text(info.as_ref(), path, mode, 0, width, height);
+    let info_text = format_info_text(info.as_ref(), path, mode, mip, width, height);
     let name = info.as_ref().map(|i| i.name.clone()).unwrap_or_default();
-    let has_bak = info.as_ref().is_some_and(|i| i.has_bak);
-    let writable = !is_readonly(path);
+    let writable = data.starts_with(b"SERZ") && !is_readonly(path);
 
     Ok(TextureSnapshot {
         path: path.to_path_buf(),
@@ -746,7 +706,10 @@ fn load_texture_snapshot(path: &Path, mode: ChannelMode) -> Result<TextureSnapsh
         info_text,
         name,
         writable,
-        has_bak,
+        index,
+        mip,
+        labels,
+        backups: backups(path),
     })
 }
 
@@ -768,7 +731,8 @@ fn store_snapshot(
         *vs = Some(ViewerState {
             path: snapshot.path.clone(),
             mips: snapshot.mips.clone(),
-            current_mip: 0,
+            current_mip: snapshot.mip,
+            index: snapshot.index,
             current_rgba: snapshot.rgba.clone(),
             channel_mode: mode,
             info: snapshot.info.clone(),
@@ -784,11 +748,12 @@ fn apply_texture_to_viewer(v: &TextureViewerWindow, snapshot: &TextureSnapshot, 
     ));
     v.set_texture_orig_width(snapshot.width as i32);
     v.set_texture_orig_height(snapshot.height as i32);
-    v.set_mip_index(0);
+    v.set_mip_index(snapshot.mip as i32);
     v.set_mip_count(snapshot.mips.len() as i32);
     v.set_mip_label(
         format!(
-            "Mip 1/{} ({}×{})",
+            "Mip {}/{} ({}×{})",
+            snapshot.mip + 1,
             snapshot.mips.len(),
             snapshot.width,
             snapshot.height
@@ -810,7 +775,25 @@ fn apply_texture_to_viewer(v: &TextureViewerWindow, snapshot: &TextureSnapshot, 
     v.set_info_text(snapshot.info_text.as_str().into());
     v.set_texture_name(snapshot.name.as_str().into());
     v.set_texture_name_enabled(snapshot.writable);
-    v.set_has_bak(snapshot.has_bak);
+    v.set_pixel_info("".into());
+    v.set_saved_name(snapshot.name.as_str().into());
+    v.set_texture_labels(slint::ModelRc::new(slint::VecModel::from(
+        snapshot
+            .labels
+            .iter()
+            .enumerate()
+            .map(|(i, name)| slint::SharedString::from(format!("{} · {}", i + 1, name)))
+            .collect::<Vec<_>>(),
+    )));
+    v.set_texture_index(snapshot.index as i32);
+    v.set_backup_labels(slint::ModelRc::new(slint::VecModel::from(
+        snapshot
+            .backups
+            .iter()
+            .map(|s| slint::SharedString::from(s.as_str()))
+            .collect::<Vec<_>>(),
+    )));
+    v.set_backup_index(0);
 }
 
 fn format_info_text(

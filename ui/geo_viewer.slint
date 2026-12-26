@@ -5,7 +5,7 @@ import {
     Button,
     CheckBox,
     LineEdit,
-    ListView,
+    ListView, ComboBox, ScrollView,
 } from "std-widgets.slint";
 
 export struct BatchEntry {
@@ -27,7 +27,7 @@ export component GeoViewerWindow inherits AppWindow {
 
     in-out property <image> frame;
     in-out property <string> model-name: "";
-    in-out property <string> status-text: "Loading model...";
+    in-out property <string> status-text: @tr("Loading model…");
     in-out property <string> stats-text: "";
     in-out property <string> texture-status: "";
     in-out property <bool> textures-expanded: false;
@@ -43,6 +43,20 @@ export component GeoViewerWindow inherits AppWindow {
     in-out property <float> pan-y: 0.0;
     in-out property <int> selected-batch: -1;
 
+    in-out property <bool> orthographic;
+    in-out property <[string]> lods;
+    in-out property <[string]> texture-refs;
+    in-out property <int> texture-index;
+    in-out property <string> material-info;
+    in-out property <int> material-texture: -1;
+    callback resize-view(float,float);
+    callback pick(float,float);
+    callback open-texture(int);
+    public function measure-view() {
+        if viewport.width > 0px && viewport.height > 0px {
+            root.resize-view(viewport.width / 1px, viewport.height / 1px);
+        }
+    }
     callback camera-changed(float, float, float, float, float, float, float, bool);
     callback open-in-editor();
     callback toggle-batch(int, bool);
@@ -101,16 +115,10 @@ export component GeoViewerWindow inherits AppWindow {
                 }
             }
 
-            Button {
-                text: root.debug-mode == 0 ? @tr("View: Textured")
-                    : root.debug-mode == 1 ? @tr("View: Clay")
-                    : root.debug-mode == 2 ? @tr("View: Normals")
-                    : root.debug-mode == 3 ? @tr("View: UV")
-                    : @tr("View: Backface");
-                clicked => {
-                    root.debug-mode = Math.mod(root.debug-mode + 1, 5);
-                    root.debug-mode-changed(root.debug-mode);
-                }
+            ComboBox {
+                model: [@tr("View: Textured"), @tr("View: Clay"), @tr("View: Normals"), @tr("View: UV"), @tr("View: Backface"), @tr("Unlit")];
+                current-index <=> root.debug-mode;
+                selected(value) => { root.debug-mode-changed(self.current-index); }
             }
 
             Button {
@@ -126,8 +134,49 @@ export component GeoViewerWindow inherits AppWindow {
 
         HorizontalBox {
             spacing: 6px;
+            ComboBox {
+                model: [@tr("Orbit"), @tr("Front"), @tr("Back"), @tr("Left"), @tr("Right"), @tr("Top"), @tr("Bottom")];
+                current-index: root.pitch == 0 && root.yaw == 0 ? 1
+                    : root.pitch == 0 && root.yaw == 3.14159265 ? 2
+                    : root.pitch == 0 && root.yaw == -1.57079633 ? 3
+                    : root.pitch == 0 && root.yaw == 1.57079633 ? 4
+                    : root.pitch == 1.57079633 ? 5 : root.pitch == -1.57079633 ? 6 : 0;
+                selected(value) => {
+                    let i = self.current-index;
+                    root.yaw = i == 2 ? 3.14159265 : i == 3 ? -1.57079633 : i == 4 ? 1.57079633 : i == 0 ? 0.7 : 0;
+                    root.pitch = i == 5 ? 1.57079633 : i == 6 ? -1.57079633 : i == 0 ? 0.25 : 0;
+                    root.emit-camera();
+                }
+            }
+            CheckBox {
+                text: @tr("Orthographic");
+                checked <=> root.orthographic;
+                toggled => { root.emit-camera(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: root.textures-expanded ? @tr("Hide textures") : @tr("Show textures");
+                clicked => { root.textures-expanded = !root.textures-expanded; }
+            }
+        }
+        if root.textures-expanded && root.texture-refs.length > 0 : HorizontalBox {
+            ComboBox {
+                model: root.texture-refs;
+                current-index <=> root.texture-index;
+                horizontal-stretch: 1;
+                min-width: 100px;
+            }
+            Button {
+                text: @tr("Open texture");
+                clicked => { root.open-texture(root.texture-index); }
+            }
+        }
+        HorizontalBox {
+            spacing: 6px;
 
             viewport := Rectangle {
+                changed width => { root.measure-view(); }
+                changed height => { root.measure-view(); }
                 background: Theme.panel;
                 border-width: 1px;
                 border-color: Theme.border;
@@ -187,6 +236,9 @@ export component GeoViewerWindow inherits AppWindow {
                         property <float> last-x: 0;
                         property <float> last-y: 0;
                         property <bool> dragging: false;
+                        property <length> press-x;
+                        property <length> press-y;
+                        property <bool> moved-away;
                         property <bool> panning: false;
 
                         pointer-event(event) => {
@@ -194,16 +246,23 @@ export component GeoViewerWindow inherits AppWindow {
                                 viewport-focus.focus();
                                 last-x = self.mouse-x / 1px;
                                 last-y = self.mouse-y / 1px;
+                                press-x = self.mouse-x;
+                                press-y = self.mouse-y;
+                                moved-away = false;
                                 dragging = true;
                                 panning = event.button == PointerEventButton.right
                                     || event.button == PointerEventButton.middle;
                             } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                if event.kind == PointerEventKind.up && dragging && !panning && !moved-away {
+                                    root.pick(self.mouse-x / self.width, self.mouse-y / self.height);
+                                }
                                 dragging = false;
                                 panning = false;
                             }
                         }
                         moved => {
-                            if (dragging) {
+                            if Math.abs(self.mouse-x - press-x) > 3px || Math.abs(self.mouse-y - press-y) > 3px { moved-away = true; }
+                            if (dragging && moved-away) {
                                 let dx = self.mouse-x / 1px - last-x;
                                 let dy = self.mouse-y / 1px - last-y;
                                 if (panning) {
@@ -249,7 +308,7 @@ export component GeoViewerWindow inherits AppWindow {
                         vertical-alignment: center;
                     }
                 }
-                Rectangle {
+                if root.stats-text != "" : Rectangle {
                     x: 8px;
                     y: parent.height - 34px;
                     width: Math.min(parent.width - 16px, 560px);
@@ -263,6 +322,7 @@ export component GeoViewerWindow inherits AppWindow {
                         width: parent.width - 16px;
                         height: parent.height;
                         text: root.stats-text;
+                        overflow: elide;
                         color: #c9d1dc;
                         font-size: 12px;
                         vertical-alignment: center;
@@ -280,15 +340,18 @@ export component GeoViewerWindow inherits AppWindow {
                     border-radius: 4px;
                     clip: true;
 
-                    Text {
+                    ScrollView {
                         x: 8px;
                         y: 6px;
                         width: parent.width - 16px;
                         height: parent.height - 12px;
-                        text: root.texture-status;
-                        color: #e5e5e5;
-                        font-size: 11px;
-                        wrap: TextWrap.word-wrap;
+                        Text {
+                            width: Math.max(100px, Math.min(viewport.width - 64px, 430px));
+                            text: root.texture-status;
+                            color: #e5e5e5;
+                            font-size: 11px;
+                            wrap: TextWrap.char-wrap;
+                        }
                     }
                 }
             }
@@ -307,9 +370,11 @@ export component GeoViewerWindow inherits AppWindow {
                     HorizontalBox {
                         spacing: 4px;
 
-                        Button {
-                            text: "LOD0";
-                            clicked => { root.apply-batch-preset("lod0"); }
+                        ComboBox {
+                            width: 112px;
+                            model: root.lods;
+                            enabled: root.lods.length > 0;
+                            selected(value) => { root.apply-batch-preset(value); }
                         }
 
                         Button {
@@ -323,6 +388,20 @@ export component GeoViewerWindow inherits AppWindow {
                         }
                     }
 
+                    if root.selected-batch >= 0 : ScrollView {
+                        height: 90px;
+                        Text {
+                            text: root.material-info;
+                            color: #e5e5e5;
+                            font-size: 12px;
+                            width: 254px;
+                            wrap: TextWrap.char-wrap;
+                        }
+                    }
+                    if root.material-texture >= 0 : Button {
+                        text: @tr("Open texture");
+                        clicked => { root.open-texture(root.material-texture); }
+                    }
                     LineEdit {
                         placeholder-text: @tr("Filter node / material / shader");
                         edited(text) => { root.filter-batches(text); }
@@ -394,15 +473,9 @@ export component GeoViewerWindow inherits AppWindow {
             }
         }
 
-        Button {
-            text: root.textures-expanded ? @tr("Hide textures") : @tr("Show textures");
-            clicked => {
-                root.textures-expanded = !root.textures-expanded;
-            }
-        }
-
         Text {
-            text: @tr("Left drag: orbit    Right/Middle drag: pan    Wheel: zoom    Arrows/WASD/QE: move    R: reset");
+            text: @tr("Click to select") + "    " + @tr("Left drag: orbit    Right/Middle drag: pan    Wheel: zoom    Arrows/WASD/QE: move    R: reset");
+            overflow: elide;
             color: #8993a2;
             font-size: 11px;
         }

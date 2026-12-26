@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use super::format::{
     DdsCompression, contains_ignore_ascii_case, mip_level_bytes, tgpcdx_dds_compression,
 };
-use super::serz_parse::{ImageMip, image_mips_from_bytes};
+use super::serz_parse::ImageMip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompressedFormat {
@@ -115,6 +115,7 @@ pub(super) fn expand_and_sort_mips(mut blocks: Vec<ImageMip>) -> Vec<ImageMip> {
                     break;
                 }
                 mips.push(ImageMip {
+                    swizzled: base.swizzled,
                     format: base.format.clone(),
                     width: w,
                     height: h,
@@ -141,6 +142,67 @@ pub(super) fn expand_and_sort_mips(mut blocks: Vec<ImageMip>) -> Vec<ImageMip> {
         ))
     });
     blocks
+}
+
+// Morton layout interleaves x and y until the shorter axis runs out of bits.
+// BC formats address complete 4x4 blocks, never individual compressed pixels.
+fn linearize(mip: &mut ImageMip) -> Result<(), String> {
+    let (w, h, stride) = match tgpcdx_dds_compression(&mip.format) {
+        DdsCompression::Dxt1 => (mip.width.div_ceil(4), mip.height.div_ceil(4), 8),
+        DdsCompression::Dxt3 | DdsCompression::Dxt5 => {
+            (mip.width.div_ceil(4), mip.height.div_ceil(4), 16)
+        }
+        DdsCompression::L8 | DdsCompression::A8 => (mip.width, mip.height, 1),
+        DdsCompression::Rgba8888 | DdsCompression::Bgra8888 => (mip.width, mip.height, 4),
+        _ => return Err("Unsupported swizzled texture format".into()),
+    };
+    let (w, h) = (w as usize, h as usize);
+    if !w.is_power_of_two()
+        || !h.is_power_of_two()
+        || w.checked_mul(h).and_then(|n| n.checked_mul(stride)) != Some(mip.data.len())
+    {
+        return Err("Invalid swizzled texture layout".into());
+    }
+    let mut xmask = 0usize;
+    let mut ymask = 0usize;
+    let mut bit = 1;
+    for i in 0..w.max(h).ilog2() {
+        if 1 << i < w {
+            xmask |= bit;
+            bit <<= 1;
+        }
+        if 1 << i < h {
+            ymask |= bit;
+            bit <<= 1;
+        }
+    }
+    let mut out = vec![0; mip.data.len()];
+    let (mut x, mut y) = (0usize, 0usize);
+    for row in out.chunks_exact_mut(w * stride) {
+        for pixel in row.chunks_exact_mut(stride) {
+            let offset = (x | y) * stride;
+            pixel.copy_from_slice(&mip.data[offset..offset + stride]);
+            x = x.wrapping_sub(xmask) & xmask;
+        }
+        y = y.wrapping_sub(ymask) & ymask;
+    }
+    mip.data = out;
+    mip.swizzled = false;
+    Ok(())
+}
+
+pub(super) fn prepare_mips(blocks: Vec<ImageMip>) -> Result<Vec<ImageMip>, String> {
+    let total: usize = blocks.iter().map(|b| b.data.len()).sum();
+    let mut mips = expand_and_sort_mips(blocks);
+    if mips.iter().map(|m| m.data.len()).sum::<usize>() != total {
+        return Err("Incomplete packed mip chain".into());
+    }
+    for mip in &mut mips {
+        if mip.swizzled {
+            linearize(mip)?;
+        }
+    }
+    Ok(mips)
 }
 
 /// Декодирует один `ImageMip` в RGBA8.
@@ -233,7 +295,7 @@ pub fn decode_tgpcdx_with_max_dimension(
     data: &[u8],
     max_dimension: Option<u32>,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    let image_blocks = expand_and_sort_mips(image_mips_from_bytes(data)?);
+    let image_blocks = super::inspect::load_tgpcdx_bundle(data, None, 0)?.0;
     let image_block = max_dimension
         .and_then(|max_dim| {
             image_blocks
@@ -312,6 +374,12 @@ pub fn decode_bc_to_rgba(
         .checked_mul(4)
         .ok_or(crate::gettext!("texture dimensions overflow"))?;
 
+    let required = (width.div_ceil(4) as usize)
+        .saturating_mul(height.div_ceil(4) as usize)
+        .saturating_mul(format.block_bytes());
+    if bytes.len() < required {
+        return Err("Truncated BC data".into());
+    }
     let mut image_u32 = vec![0u32; pixels];
     match format {
         CompressedFormat::Bc1 => {
@@ -339,7 +407,7 @@ pub fn decode_bc_to_rgba(
 }
 
 pub fn decode_tgpcdx_native(data: &[u8]) -> Result<DecodedTextureData, String> {
-    let image_blocks = expand_and_sort_mips(image_mips_from_bytes(data)?);
+    let image_blocks = super::inspect::load_tgpcdx_bundle(data, None, 0)?.0;
     let Some(base) = image_blocks.first() else {
         return Err(crate::gettext!("no image block"));
     };

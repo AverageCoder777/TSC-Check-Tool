@@ -285,8 +285,39 @@ fn render_windows_and_large_inventory() {
     audit.hide().unwrap();
     check!(EditorDuplicatesWindow, 980, 600);
     check!(GeoHardlinkWindow, 980, 600);
-    check!(TextureViewerWindow, 980, 780);
-    check!(GeoViewerWindow, 960, 600);
+    let texture = TextureViewerWindow::new().unwrap();
+    texture.set_texture_labels(ModelRc::new(VecModel::from(vec![
+        "1 · Paint".into(),
+        "2 · Glass".into(),
+    ])));
+    texture.set_backup_labels(ModelRc::new(VecModel::from(vec![
+        ".bak2".into(),
+        ".bak".into(),
+    ])));
+    texture.set_saved_name("Provider\\Product\\Paint".into());
+    texture.set_texture_name("Provider\\Product\\Paint_2".into());
+    texture.set_bg_mode(3);
+    texture.set_mip_label("Mip 1/11 (1024×1024)".into());
+    texture.set_info_text("1024 × 1024 · DXT5".into());
+    assert!(texture.get_dirty());
+    texture.show().unwrap();
+    render("TextureViewerWindow", 980, 780);
+    texture.set_texture_name(texture.get_saved_name());
+    assert!(!texture.get_dirty());
+    texture.hide().unwrap();
+    let geo = GeoViewerWindow::new().unwrap();
+    geo.set_status_text("".into());
+    geo.set_selected_batch(0);
+    geo.set_material_texture(0);
+    geo.set_material_info("Body · LOD0 · 32 △\n#0 Paint\nTrainBasicObjectDiffuse · Opaque · α 0.50\nPaint.TgPcDx 1024×1024".into());
+    geo.set_lods(ModelRc::new(VecModel::from(vec![
+        "LOD0".into(),
+        "LOD2".into(),
+    ])));
+    geo.set_model_name("Body.GeoPcDx".into());
+    geo.show().unwrap();
+    render("GeoViewerWindow", 960, 600);
+    geo.hide().unwrap();
 }
 
 #[test]

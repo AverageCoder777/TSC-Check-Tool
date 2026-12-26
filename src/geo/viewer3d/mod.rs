@@ -1,4 +1,5 @@
 mod cpu_renderer;
+mod interaction;
 mod model;
 
 use std::borrow::Cow;
@@ -29,6 +30,9 @@ pub(crate) struct Camera {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) wireframe: bool,
+    pub(crate) orthographic: bool,
+    pub(crate) debug_mode: u32,
+    pub(crate) selected: Option<usize>,
 }
 
 pub(crate) struct CameraMatrices {
@@ -49,19 +53,31 @@ impl Default for Camera {
             width: 900,
             height: 560,
             wireframe: false,
+            orthographic: false,
+            debug_mode: 0,
+            selected: None,
         }
     }
 }
 
 impl Camera {
+    pub(crate) fn render_size(&self, max: u32) -> (u32, u32) {
+        let scale = (max as f32 / self.width.max(self.height).max(1) as f32).min(1.0);
+        (
+            (self.width as f32 * scale).round().max(1.) as u32,
+            (self.height as f32 * scale).round().max(1.) as u32,
+        )
+    }
     /// Orthonormal camera basis `(direction_to_eye, screen_right, screen_up)` in RH space.
     pub(crate) fn basis(&self) -> (Vec3, Vec3, Vec3) {
-        let pitch = self.pitch.clamp(-1.56, 1.56);
+        let pitch = self
+            .pitch
+            .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
         let (sin_p, cos_p) = pitch.sin_cos();
         let (sin_y, cos_y) = self.yaw.sin_cos();
         let direction = Vec3::new(sin_y * cos_p, sin_p, cos_y * cos_p);
         let forward = -direction;
-        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        let right = Vec3::new(cos_y, 0., -sin_y);
         let up = right.cross(forward).normalize_or_zero();
         (direction, right, up)
     }
@@ -71,12 +87,29 @@ impl Camera {
         let safe_radius = radius.max(0.01);
         let min_distance = (safe_radius * 0.002).clamp(0.005, 0.05);
         let distance = self.distance.max(min_distance);
-        let (direction, _, _) = self.basis();
+        let (direction, _, up) = self.basis();
+        let extent = distance * 0.41421357;
+        let distance = if self.orthographic {
+            safe_radius * 2. + self.target.length() + 1.
+        } else {
+            distance
+        };
         let eye = self.target + direction * distance;
-        let view = view::look_at_mat4(eye, self.target, Vec3::Y);
+        let view = view::look_at_mat4(eye, self.target, up);
         let near = (distance * 0.01).clamp(0.001, 0.5);
         let far = (distance + safe_radius * 4.0 + self.target.length() * 2.0).max(near + 1.0);
-        let projection = proj::perspective(45.0_f32.to_radians(), aspect, near, far);
+        let projection = if self.orthographic {
+            proj::orthographic(
+                -extent * aspect,
+                extent * aspect,
+                -extent,
+                extent,
+                near,
+                far,
+            )
+        } else {
+            proj::perspective(45.0_f32.to_radians(), aspect, near, far)
+        };
         CameraMatrices {
             eye,
             view,
@@ -153,6 +186,9 @@ pub(crate) fn sample_rgba(width: u32, height: u32, pixels: &[u8], uv: [f32; 2]) 
 
 enum ViewCommand {
     Camera(Camera),
+    Resize(u32, u32),
+    Pick(f32, f32),
+    OpenTexture(usize),
     ToggleBatch { index: usize, visible: bool },
     SelectBatch(Option<usize>),
     Preset(String),
@@ -207,6 +243,28 @@ fn bind_external_editor(window: &GeoViewerWindow, path: &Path) {
 
 fn bind_camera(window: &GeoViewerWindow, sender: Sender<ViewCommand>) {
     let weak = window.as_weak();
+    let resize = sender.clone();
+    let win = weak.clone();
+    window.on_resize_view(move |w, h| {
+        let scale = win
+            .upgrade()
+            .map(|w| w.window().scale_factor())
+            .unwrap_or(1.);
+        let _ = resize.send(ViewCommand::Resize(
+            (w * scale).round().max(1.) as u32,
+            (h * scale).round().max(1.) as u32,
+        ));
+    });
+    let pick = sender.clone();
+    window.on_pick(move |x, y| {
+        let _ = pick.send(ViewCommand::Pick(x, y));
+    });
+    let open = sender.clone();
+    window.on_open_texture(move |i| {
+        if i >= 0 {
+            let _ = open.send(ViewCommand::OpenTexture(i as usize));
+        }
+    });
     window.on_camera_changed(
         move |yaw, pitch, distance, pan_x, pan_y, width, height, wireframe| {
             let scale = weak
@@ -223,6 +281,8 @@ fn bind_camera(window: &GeoViewerWindow, sender: Sender<ViewCommand>) {
                 width: (width * scale).round().max(1.0) as u32,
                 height: (height * scale).round().max(1.0) as u32,
                 wireframe,
+                orthographic: weak.upgrade().is_some_and(|w| w.get_orthographic()),
+                ..Camera::default()
             }));
         },
     );
@@ -240,7 +300,7 @@ fn bind_batch_panel(window: &GeoViewerWindow, sender: Sender<ViewCommand>) {
     });
     let preset_sender = sender.clone();
     window.on_apply_batch_preset(move |preset| {
-        let _ = preset_sender.send(ViewCommand::Preset(preset.to_string()));
+        let _ = preset_sender.send(ViewCommand::Preset(preset.to_ascii_lowercase()));
     });
     let filter_sender = sender.clone();
     window.on_filter_batches(move |text| {
@@ -297,10 +357,19 @@ fn render_worker(
     let (mut gpu, renderer_status) = create_gpu_renderer(&loaded);
     let stats = loaded.stats();
     let entries = batch_entries(&loaded.model, "");
+    let mut lods: Vec<_> = loaded.model.submeshes.iter().map(|b| b.lod_level).collect();
+    lods.sort_unstable();
+    lods.dedup();
+    let references = loaded.model.textures.clone();
     let initial_window = window.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(window) = initial_window.upgrade() {
+            window.set_lods(interaction::strings(
+                lods.into_iter().map(|i| format!("LOD{i}")),
+            ));
+            window.set_texture_refs(interaction::strings(references.into_iter()));
             window.set_status_text(renderer_status.into());
+            window.invoke_measure_view();
             window.set_stats_text(stats.into());
             window.set_texture_status(texture_status.into());
             window.set_initial_distance(initial_distance);
@@ -328,7 +397,24 @@ fn render_worker(
         let mut pending = Some(command);
         while let Some(current) = pending.take() {
             match current {
+                ViewCommand::Resize(w, h) => {
+                    camera.width = w;
+                    camera.height = h;
+                    need_render = true;
+                }
+                ViewCommand::OpenTexture(i) => {
+                    if let Some(name) = loaded.model.textures.get(i) {
+                        interaction::open_texture(path.clone(), name.clone(), window.clone());
+                    }
+                }
+                ViewCommand::Pick(x, y) => {
+                    let selected = interaction::pick(&loaded, camera, x, y, gpu.is_some());
+                    pending = Some(ViewCommand::SelectBatch(selected));
+                    continue;
+                }
                 ViewCommand::Camera(mut next) => {
+                    next.selected = camera.selected;
+                    next.debug_mode = camera.debug_mode;
                     if next.pan_x == 0.0
                         && next.pan_y == 0.0
                         && (camera.pan_x != 0.0 || camera.pan_y != 0.0)
@@ -360,12 +446,15 @@ fn render_worker(
                     list_dirty = true;
                 }
                 ViewCommand::SelectBatch(selected) => {
+                    camera.selected = selected;
+                    interaction::show_material(&loaded, selected, &window);
                     if let Some(gpu) = gpu.as_mut() {
                         gpu.set_highlighted_batch(selected);
                     }
                     need_render = true;
                 }
                 ViewCommand::DebugMode(mode) => {
+                    camera.debug_mode = mode;
                     if let Some(gpu) = gpu.as_mut() {
                         gpu.set_debug_mode(mode);
                     }

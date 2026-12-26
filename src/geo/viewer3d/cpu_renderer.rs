@@ -14,13 +14,14 @@ const WIRE_COLOR: [u8; 4] = [105, 190, 245, 255];
 struct ProjectedVertex {
     position: Vec3,
     normal_view: Vec3,
+    normal: Vec3,
+    inv_w: f32,
     uv: Vec2,
 }
 
 pub(super) fn render_cpu(model: &LoadedModel, camera: Camera) -> (u32, u32, Vec<u8>) {
     const MAX_DIMENSION: u32 = 1200;
-    let width = camera.width.clamp(1, MAX_DIMENSION);
-    let height = camera.height.clamp(1, MAX_DIMENSION);
+    let (width, height) = camera.render_size(MAX_DIMENSION);
     let pixel_count = (width * height) as usize;
 
     let mut pixels = vec![0u8; pixel_count * 4];
@@ -47,18 +48,7 @@ pub(super) fn render_cpu(model: &LoadedModel, camera: Camera) -> (u32, u32, Vec<
         .collect();
 
     let total_indices = model.model.indices.len();
-    let ordered_submeshes = model
-        .model
-        .submeshes
-        .iter()
-        .filter(|s| s.visible && s.render_mode != GeoRenderMode::Blended)
-        .chain(
-            model
-                .model
-                .submeshes
-                .iter()
-                .filter(|s| s.visible && s.render_mode == GeoRenderMode::Blended),
-        );
+    let mut blended = Vec::new();
     let decoded_textures: Vec<(u32, u32, Cow<'_, [u8]>)> = model
         .textures
         .iter()
@@ -70,7 +60,13 @@ pub(super) fn render_cpu(model: &LoadedModel, camera: Camera) -> (u32, u32, Vec<
         model.texture.rgba_pixels(),
     );
 
-    for submesh in ordered_submeshes {
+    for (index, submesh) in model
+        .model
+        .submeshes
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.visible)
+    {
         let start = (submesh.first_index as usize).min(total_indices);
         let end = start
             .saturating_add(submesh.index_count as usize)
@@ -111,6 +107,9 @@ pub(super) fn render_cpu(model: &LoadedModel, camera: Camera) -> (u32, u32, Vec<
                     c.position.truncate(),
                     a.position.truncate(),
                 );
+            } else if submesh.render_mode == GeoRenderMode::Blended {
+                let z = (a.position.z + b.position.z + c.position.z) / 3.;
+                blended.push((z, index, [i0, i1, i2]));
             } else {
                 raster_triangle(
                     &mut pixels,
@@ -121,11 +120,35 @@ pub(super) fn render_cpu(model: &LoadedModel, camera: Camera) -> (u32, u32, Vec<
                     (tex_w, tex_h, tex_pixels),
                     submesh.render_mode,
                     alpha_cutoff,
+                    camera.debug_mode,
+                    camera.selected == Some(index),
+                    submesh.mirrored,
                 );
             }
         }
     }
 
+    blended.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (_, index, indices) in blended {
+        let batch = &model.model.submeshes[index];
+        let texture = decoded_textures
+            .get(batch.texture_index as usize)
+            .unwrap_or(&fallback_rgba);
+        let vertices = indices.map(|i| projected[i as usize].unwrap());
+        raster_triangle(
+            &mut pixels,
+            &mut depth,
+            width,
+            height,
+            vertices,
+            (texture.0, texture.1, texture.2.as_ref()),
+            batch.render_mode,
+            0,
+            camera.debug_mode,
+            camera.selected == Some(index),
+            batch.mirrored,
+        );
+    }
     (width, height, pixels)
 }
 
@@ -158,6 +181,8 @@ fn project_vertex(
             ndc.z,
         ),
         normal_view,
+        normal,
+        inv_w: clip.w.recip(),
         uv: Vec2::from_array(vertex.uv),
     })
 }
@@ -172,6 +197,9 @@ fn raster_triangle(
     texture: (u32, u32, &[u8]),
     render_mode: GeoRenderMode,
     alpha_cutoff: u8,
+    mode: u32,
+    selected: bool,
+    mirrored: bool,
 ) {
     let [a, b, c] = vertices;
     let a2 = a.position.truncate();
@@ -217,6 +245,9 @@ fn raster_triangle(
             if z >= depth[offset] {
                 continue;
             }
+            // Depth is linear in screen space. Varyings require reciprocal clip w.
+            let weights = Vec3::new(w0 * a.inv_w, w1 * b.inv_w, w2 * c.inv_w);
+            let [w0, w1, w2] = (weights / weights.element_sum()).to_array();
             let uv = a.uv * w0 + b.uv * w1 + c.uv * w2;
             let texel = sample_rgba(texture.0, texture.1, texture.2, uv.to_array());
             if (render_mode == GeoRenderMode::Cutout && texel[3] < alpha_cutoff)
@@ -227,20 +258,44 @@ fn raster_triangle(
             let normal_view =
                 (a.normal_view * w0 + b.normal_view * w1 + c.normal_view * w2).normalize_or_zero();
             let light = 0.35 + normal_view.dot(LIGHT_DIR).abs() * 0.65;
+            let base = Vec3::new(texel[0] as f32, texel[1] as f32, texel[2] as f32);
+            let mut color = match mode {
+                1 => Vec3::new(210., 215., 222.) * light,
+                2 => {
+                    ((a.normal * w0 + b.normal * w1 + c.normal * w2).normalize_or_zero()
+                        + Vec3::ONE)
+                        * 127.5
+                }
+                3 => {
+                    Vec3::splat(if (uv * 16.).floor().element_sum().rem_euclid(2.) < 1. {
+                        60.
+                    } else {
+                        230.
+                    }) * light
+                }
+                4 => {
+                    if (area < 0.) != mirrored {
+                        Vec3::new(140., 180., 235.) * light
+                    } else {
+                        Vec3::new(240., 50., 50.)
+                    }
+                }
+                5 => base,
+                _ => base * light,
+            };
+            if selected {
+                color = color.lerp(Vec3::new(255., 160., 30.), 0.55);
+            }
             let start = offset * 4;
             if render_mode == GeoRenderMode::Blended {
-                let alpha = texel[3] as f32 * (1.0 / 255.0);
-                let inv_alpha = 1.0 - alpha;
+                let alpha = texel[3] as f32 / 255.;
                 for channel in 0..3 {
-                    let source = texel[channel] as f32 * light;
-                    let destination = pixels[start + channel] as f32;
-                    pixels[start + channel] = (source * alpha + destination * inv_alpha) as u8;
+                    pixels[start + channel] = (color[channel] * alpha
+                        + pixels[start + channel] as f32 * (1. - alpha))
+                        as u8;
                 }
-                pixels[start + 3] = 255;
             } else {
-                pixels[start] = (texel[0] as f32 * light) as u8;
-                pixels[start + 1] = (texel[1] as f32 * light) as u8;
-                pixels[start + 2] = (texel[2] as f32 * light) as u8;
+                pixels[start..start + 3].copy_from_slice(&color.to_array().map(|v| v as u8));
                 pixels[start + 3] = 255;
                 depth[offset] = z;
             }
@@ -265,5 +320,43 @@ fn draw_line(pixels: &mut [u8], width: u32, height: u32, start: Vec2, end: Vec2)
         }
         let offset = ((y as u32 * width + x as u32) * 4) as usize;
         pixels[offset..offset + 4].copy_from_slice(&WIRE_COLOR);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn foreshortening_corrects_uv_but_not_depth() {
+        let vertex = |x, y, u, w| ProjectedVertex {
+            position: Vec3::new(x, y, 0.5),
+            normal: Vec3::Z,
+            normal_view: Vec3::Z,
+            uv: Vec2::new(u, 0.),
+            inv_w: w,
+        };
+        let vertices = [
+            vertex(0., 0., 0., 1.),
+            vertex(4., 0., 1., 0.1),
+            vertex(0., 4., 0., 1.),
+        ];
+        let mut pixels = [0; 64];
+        let mut depth = [f32::INFINITY; 16];
+        raster_triangle(
+            &mut pixels,
+            &mut depth,
+            4,
+            4,
+            vertices,
+            (2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]),
+            GeoRenderMode::Opaque,
+            0,
+            5,
+            false,
+            false,
+        );
+        // Pixel center (2.5, 0.5) has affine u=0.625 and perspective u=1/7.
+        assert_eq!(&pixels[8..12], &[255, 0, 0, 255]);
+        assert_eq!(depth[2], 0.5);
     }
 }

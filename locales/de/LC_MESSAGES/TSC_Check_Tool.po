@@ -2018,3 +2018,97 @@ msgstr "Bereit {0}/{1}   ·   Gespeichert {2}/{1}   ·   Verweise {3}/{4}   ·  
 
 msgid "Added {} to RouteProperties.xml"
 msgstr "{} in RouteProperties.xml hinzugefügt"
+
+msgctxt "TextureViewerWindow"
+msgid "Use filename"
+msgstr "Dateiname"
+
+msgctxt "TextureViewerWindow"
+msgid "Revert"
+msgstr "Verwerfen"
+
+msgctxt "TextureViewerWindow"
+msgid "Alpha"
+msgstr "Alpha"
+
+msgctxt "TextureViewerWindow"
+msgid "BG: Checker"
+msgstr "BG: Schachbrett"
+
+msgctxt "TextureViewerWindow"
+msgid "Working…"
+msgstr "In Arbeit…"
+
+msgctxt "TextureViewerWindow"
+msgid "Restore"
+msgstr "Wiederherstellen"
+
+msgctxt "GeoViewerWindow"
+msgid "Unlit"
+msgstr "Unbeleuchtet"
+
+msgctxt "GeoViewerWindow"
+msgid "Orbit"
+msgstr "Freie Ansicht"
+
+msgctxt "GeoViewerWindow"
+msgid "Front"
+msgstr "Vorne"
+
+msgctxt "GeoViewerWindow"
+msgid "Back"
+msgstr "Hinten"
+
+msgctxt "GeoViewerWindow"
+msgid "Left"
+msgstr "Links"
+
+msgctxt "GeoViewerWindow"
+msgid "Right"
+msgstr "Rechts"
+
+msgctxt "GeoViewerWindow"
+msgid "Top"
+msgstr "Oben"
+
+msgctxt "GeoViewerWindow"
+msgid "Bottom"
+msgstr "Unten"
+
+msgctxt "GeoViewerWindow"
+msgid "Orthographic"
+msgstr "Orthografisch"
+
+msgctxt "GeoViewerWindow"
+msgid "Open texture"
+msgstr "Textur öffnen"
+
+msgctxt "GeoViewerWindow"
+msgid "Click to select"
+msgstr "Klick zum Auswählen"
+
+msgctxt "GeoViewerWindow"
+msgid "Loading model…"
+msgstr "Modell wird geladen…"
+
+msgid "Texture changed on disk. Reopen the file."
+msgstr "Textur geändert. Datei erneut öffnen."
+
+msgid "Restored from {}"
+msgstr "Wiederhergestellt aus {}"
+
+msgid "Restore {}? The current file will be backed up first."
+msgstr "Aus {} wiederherstellen? Die aktuelle Datei wird zuvor gesichert."
+
+msgid "Restore .bak"
+msgstr "Sicherung wiederherstellen"
+
+msgctxt "RoutePropertiesWarningWindow"
+msgid "Add all to RouteProperties.xml"
+msgstr "Alle in RouteProperties.xml eintragen"
+
+msgid "Check the route again before saving."
+msgstr "Strecke vor dem Speichern erneut prüfen."
+
+msgid "Products added to RouteProperties.xml: {}"
+msgstr "Zu RouteProperties.xml hinzugefügte Produkte: {}"

@@ -5,6 +5,7 @@ mod checker;
 mod fuzzy;
 mod reference;
 mod preload;
+pub(crate) use preload::add_missing_products;
 mod replacement_progress;
 pub(crate) use replacement_progress::*;
 mod replacement;

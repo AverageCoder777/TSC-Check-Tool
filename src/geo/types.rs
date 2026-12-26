@@ -57,8 +57,8 @@ impl GeoSubmesh {
     #[must_use]
     pub fn preset_visible(&self, preset: &str) -> bool {
         match preset {
-            "lod0" => {
-                self.lod_level == 0
+            level if level.starts_with("lod") => {
+                level[3..].parse::<u8>().ok() == Some(self.lod_level)
                     && !is_auxiliary_node(&self.node_name)
                     && !is_auxiliary_node(&self.material_name)
                     && !is_auxiliary_node(&self.shader_name)

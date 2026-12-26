@@ -83,6 +83,9 @@ fn shade_sample(
         let is_front = select(front_facing, !front_facing, material.mirrored != 0u);
         lit = select(vec3<f32>(0.92, 0.16, 0.16), vec3<f32>(0.35, 0.55, 0.78) * light, is_front);
     }
+    if material.debug_mode == 5u {
+        lit = color.rgb;
+    }
     if material.highlight > 0.5 {
         lit = mix(lit, HIGHLIGHT_COLOR, 0.45) + HIGHLIGHT_COLOR * 0.12;
     }
